@@ -174,7 +174,9 @@ impl<'a> FontContext<'a> {
                     }
                 }
             }
-            if let Ok(enc) = font_dict.get_font_encoding(doc) {
+            if let Ok(enc) =
+                font_dict.get_font_encoding_with_limit(doc, crate::MAX_STREAM_DECOMPRESSED_BYTES)
+            {
                 encoding_cache.insert(resource_name, enc);
             }
         }

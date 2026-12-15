@@ -13,6 +13,10 @@ use crate::types::TextItem;
 
 use super::Table;
 
+/// The most cells (rows times the widest row) a tagged table is laid out in.
+/// Real tables stay far below it: 2,000 rows of 100 columns is 200,000.
+const MAX_STRUCT_TABLE_CELLS: usize = 250_000;
+
 #[derive(Debug, Clone)]
 struct MatchedCell {
     text: String,
@@ -208,9 +212,11 @@ fn left_align_struct_rows(
     let mut cells: Vec<Vec<String>> = Vec::with_capacity(raw_rows.len());
     let mut row_positions: Vec<f32> = Vec::with_capacity(raw_rows.len());
     let mut all_item_indices: Vec<usize> = Vec::new();
+    let anchors = tagged_header_columns.map(|header| body_column_anchors(raw_rows, header));
 
     for row in raw_rows {
-        let mut row_cells = tagged_header_columns
+        let mut row_cells = anchors
+            .as_deref()
             .filter(|columns| row.len() < columns.len())
             .and_then(|columns| restore_missing_tagged_cells(row, columns))
             .unwrap_or_else(|| row.iter().map(|cell| cell.text.clone()).collect());
@@ -232,13 +238,49 @@ fn left_align_struct_rows(
     (cells, row_positions, all_item_indices)
 }
 
+/// Where a sparse body row's cells are matched to columns: the header cells'
+/// positions, or, when complete body rows place every column, the median of
+/// their positions. Body cells share their own alignment (an amount set right
+/// in a column starts well past its left-set header), so complete rows are
+/// the better evidence when there are any.
+fn body_column_anchors(raw_rows: &[Vec<MatchedCell>], header: &[f32]) -> Vec<f32> {
+    let mut by_column: Vec<Vec<f32>> = vec![Vec::new(); header.len()];
+    for row in raw_rows.iter().skip(1) {
+        if row.len() != header.len() {
+            continue;
+        }
+        for (column, cell) in row.iter().enumerate() {
+            if let Some(x) = cell.x.filter(|x| x.is_finite()) {
+                by_column[column].push(x);
+            }
+        }
+    }
+    let medians: Option<Vec<f32>> = by_column
+        .into_iter()
+        .map(|mut xs| {
+            if xs.is_empty() {
+                return None;
+            }
+            xs.sort_by(f32::total_cmp);
+            Some(xs[xs.len() / 2])
+        })
+        .collect();
+    medians
+        .filter(|anchors| anchors.windows(2).all(|pair| pair[0] < pair[1]))
+        .unwrap_or_else(|| header.to_vec())
+}
+
 /// Some tagged PDFs omit empty cell elements. Use a complete tagged header to
 /// recover those gaps when every cell fits a distinct column in row order.
+///
+/// A row whose omitted cell would be its first is left as tagged: formatting
+/// reads a row with an empty first cell as the previous row's continuation,
+/// so restoring it could join two tagged rows into one.
 fn restore_missing_tagged_cells(row: &[MatchedCell], columns: &[f32]) -> Option<Vec<String>> {
     let mut cells = vec![String::new(); columns.len()];
     let mut next_column = 0;
 
-    for cell in row {
+    for (index, cell) in row.iter().enumerate() {
         // An explicit empty tag claims a slot even when it has no position.
         // Reserving the earliest free slot leaves room for omitted gaps.
         if cell.x.is_none() && cell.text.is_empty() && cell.item_indices.is_empty() {
@@ -266,7 +308,10 @@ fn restore_missing_tagged_cells(row: &[MatchedCell], columns: &[f32]) -> Option<
         let right_gap = columns
             .get(column + 1)
             .map_or(f32::INFINITY, |next| next - anchor);
-        if column < next_column || (x - anchor).abs() * 2.0 >= left_gap.min(right_gap) {
+        if column < next_column
+            || (index == 0 && column > 0)
+            || (x - anchor).abs() * 2.0 >= left_gap.min(right_gap)
+        {
             return None;
         }
         cells[column].clone_from(&cell.text);
@@ -480,6 +525,19 @@ pub fn detect_tables_from_struct_tree(
         // Determine column count from max cells per row
         let num_cols = page_rows.iter().map(|r| r.cells.len()).max().unwrap_or(0);
         if num_cols < 2 {
+            continue;
+        }
+        // Both candidate tables hold every row at full width, so a few wide
+        // header cells over many sparse rows would expand far past the tagged
+        // cells themselves. Such a grid is not read as a table.
+        if page_rows.len().saturating_mul(num_cols) > MAX_STRUCT_TABLE_CELLS {
+            debug!(
+                "page {}: struct table {}x{} exceeds {} cells, skipped",
+                page,
+                page_rows.len(),
+                num_cols,
+                MAX_STRUCT_TABLE_CELLS
+            );
             continue;
         }
 
@@ -1239,6 +1297,78 @@ mod tests {
         }];
 
         assert!(restore_missing_tagged_cells(&row, &[10.0, 20.0, 30.0]).is_none());
+    }
+
+    fn positioned(text: &str, x: f32) -> MatchedCell {
+        MatchedCell {
+            text: text.into(),
+            item_indices: Vec::new(),
+            x: Some(x),
+            y: Some(100.0),
+        }
+    }
+
+    #[test]
+    fn tagged_row_missing_its_first_cell_is_not_restored() {
+        // Restored, `| Interest | 15.00` would read as the row above's
+        // continuation and be joined to it.
+        let row = [positioned("Interest", 150.0), positioned("15.00", 250.0)];
+
+        assert!(restore_missing_tagged_cells(&row, &[50.0, 150.0, 250.0]).is_none());
+    }
+
+    #[test]
+    fn sparse_rows_follow_complete_body_rows_over_the_header() {
+        // Left-set headers at 50, 150 and 250; the amounts are set right, so a
+        // Debit starts at 220, nearer the Credit header than its own.
+        let rows = vec![
+            vec![
+                positioned("Date", 50.0),
+                positioned("Debit", 150.0),
+                positioned("Credit", 250.0),
+            ],
+            vec![
+                positioned("10/01", 50.0),
+                positioned("5.00", 220.0),
+                positioned("7.00", 320.0),
+            ],
+            vec![positioned("10/02", 50.0), positioned("9.00", 220.0)],
+        ];
+
+        let (cells, _, _) = left_align_struct_rows(&rows, 3, Some(&[50.0, 150.0, 250.0]));
+
+        assert_eq!(cells[2], ["10/02", "9.00", ""]);
+    }
+
+    #[test]
+    fn a_tagged_table_too_wide_for_its_rows_is_skipped() {
+        // The first header cell and every body cell are matched, so only
+        // the cell count can skip it.
+        let header = StructTableRow {
+            cells: (0..600)
+                .map(|column| StructTableCell {
+                    is_header: true,
+                    mcids: if column == 0 {
+                        vec![(500, 1)]
+                    } else {
+                        Vec::new()
+                    },
+                })
+                .collect(),
+        };
+        let mut items: Vec<TextItem> = (0..500)
+            .map(|row| make_item("1", 50.0, 1000.0 - row as f32, 1, Some(row as i64)))
+            .collect();
+        items.push(make_item("Date", 50.0, 1010.0, 1, Some(500)));
+        let body = (0..500).map(|row| StructTableRow {
+            cells: vec![StructTableCell {
+                is_header: false,
+                mcids: vec![(row as i64, 1)],
+            }],
+        });
+        let rows = std::iter::once(header).chain(body).collect();
+
+        assert!(detect_tables_from_struct_tree(&items, &[StructTable { rows }], 1).is_empty());
     }
 
     #[test]

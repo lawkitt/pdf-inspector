@@ -802,7 +802,9 @@ pub(crate) fn extract_page_text_items_with_options(
     let mut encoding_cache: HashMap<String, Encoding<'_>> = HashMap::new();
     for (font_name, font_dict) in &fonts {
         let name = String::from_utf8_lossy(font_name).to_string();
-        if let Ok(enc) = font_dict.get_font_encoding(doc) {
+        if let Ok(enc) =
+            font_dict.get_font_encoding_with_limit(doc, crate::MAX_STREAM_DECOMPRESSED_BYTES)
+        {
             encoding_cache.insert(name, enc);
         }
     }
@@ -3138,7 +3140,7 @@ pub(crate) fn extract_page_text_items_with_options(
         &replaced_text,
         tagged_cells,
     );
-    let items = super::merge_subscript_items(items);
+    let items = super::merge_subscript_items_in_cells(items, tagged_cells);
     Ok((
         (items, rects, lines),
         has_gid_fonts,
