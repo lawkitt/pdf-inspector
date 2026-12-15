@@ -15,6 +15,7 @@ pub(crate) mod hidden_paint;
 pub(crate) mod invisible;
 mod layout;
 mod links;
+pub(crate) mod math_glyphs;
 pub(crate) mod optional_content;
 pub(crate) mod page_box;
 mod reading_order;
@@ -39,6 +40,7 @@ use content_stream::extract_page_text_items_with_options;
 pub(crate) use content_stream::TextExtractionOptions;
 pub(crate) use display_frame::DisplayPage;
 pub use display_frame::PositionFrame;
+pub(crate) use xobjects::MAX_FORM_XOBJECT_DEPTH;
 
 /// Options of the positioned-text and region APIs, taken by their
 /// `_with_options` variants ([`extract_text_with_positions_mem_with_options`],
