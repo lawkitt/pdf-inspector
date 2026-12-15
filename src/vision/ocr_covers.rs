@@ -14,7 +14,7 @@ use crate::extractor::PageCovers;
 use crate::text_utils::is_rtl_text;
 use crate::TextItem;
 
-use super::{ImagePoint, ImageQuad, OcrSpan, RenderedPage};
+use super::{ImagePoint, ImageQuad, OcrSpan, RenderPixelFormat, RenderedPage};
 
 /// Removes from `spans` the words `covers` hides, splitting a span around
 /// them, and returns how many stretches it removed: covered words with no
@@ -26,8 +26,11 @@ use super::{ImagePoint, ImageQuad, OcrSpan, RenderedPage};
 /// fourth to the third; reversed for right-to-left text), then mapped to the
 /// page's user space through the render's transform. A span read from a
 /// region standing on its end is cut down its long edges instead (see
-/// [`reading_quad`]). A kept part of a span keeps its text exactly as
-/// recognized, its polygon cut the same way.
+/// [`reading_quad`]). A highlight hides a word whose ink, read from the
+/// render under its box ([`ink_of`]), is within contrast 3 of its colour;
+/// the render leaves highlights out, so it shows the ink as printed. A kept
+/// part of a span keeps its text exactly as recognized, its polygon cut the
+/// same way.
 pub(crate) fn drop_covered_words(
     spans: &mut Vec<OcrSpan>,
     covers: &PageCovers,
@@ -57,7 +60,8 @@ pub(crate) fn drop_covered_words(
             .iter()
             .map(|word| {
                 let (a, b) = share(word.chars.0, word.chars.1);
-                covers.covers_ocr_word(page_box(&cut(&quad, a, b), rendered))
+                let part = cut(&quad, a, b);
+                covers.covers_ocr_word_in(page_box(&part, rendered), || ink_of(rendered, &part))
             })
             .collect();
         if !covered.contains(&true) {
@@ -182,6 +186,78 @@ pub(crate) fn drop_covered_items(items: &mut Vec<TextItem>, covers: &PageCovers)
     stretches
 }
 
+/// The most samples of a word's box [`ink_of`] reads.
+const MAX_INK_SAMPLES: usize = 4_096;
+
+/// The colour a word is printed in, read from the render under `quad`: the
+/// pixel whose brightness is furthest from the box's median, which is the
+/// paper's, as a word's strokes cover less of its box than the paper
+/// between them. Light print on a dark ground is read as well as dark on
+/// light. Black when the render has no pixels there (its bitmap released,
+/// or the box off the page).
+fn ink_of(rendered: &RenderedPage, quad: &ImageQuad) -> [u8; 3] {
+    const BLACK: [u8; 3] = [0, 0, 0];
+    let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+    for point in quad.points {
+        x0 = x0.min(point.x);
+        y0 = y0.min(point.y);
+        x1 = x1.max(point.x);
+        y1 = y1.max(point.y);
+    }
+    let clamp = |v: f32, end: u32| {
+        if v.is_finite() {
+            v.clamp(0.0, end as f32) as usize
+        } else {
+            0
+        }
+    };
+    let (x0, x1) = (
+        clamp(x0.floor(), rendered.width()),
+        clamp(x1.ceil(), rendered.width()),
+    );
+    let (y0, y1) = (
+        clamp(y0.floor(), rendered.height()),
+        clamp(y1.ceil(), rendered.height()),
+    );
+    if x0 >= x1 || y0 >= y1 {
+        return BLACK;
+    }
+    let step = (((x1 - x0) * (y1 - y0)) as f64 / MAX_INK_SAMPLES as f64)
+        .sqrt()
+        .ceil()
+        .max(1.0) as usize;
+    let format = rendered.format();
+    let size = format.bytes_per_pixel();
+    let pixels = rendered.pixels();
+    let mut samples = Vec::new();
+    for y in (y0..y1).step_by(step) {
+        for x in (x0..x1).step_by(step) {
+            let at = y * rendered.stride() + x * size;
+            let Some(pixel) = pixels.get(at..at + size) else {
+                continue;
+            };
+            samples.push(match format {
+                RenderPixelFormat::Gray8 => [pixel[0]; 3],
+                RenderPixelFormat::Rgb8 | RenderPixelFormat::Rgba8 => {
+                    [pixel[0], pixel[1], pixel[2]]
+                }
+            });
+        }
+    }
+    if samples.is_empty() {
+        return BLACK;
+    }
+    let brightness =
+        |c: [u8; 3]| 299 * u32::from(c[0]) + 587 * u32::from(c[1]) + 114 * u32::from(c[2]);
+    let mut levels: Vec<u32> = samples.iter().map(|&c| brightness(c)).collect();
+    let middle = levels.len() / 2;
+    let paper = *levels.select_nth_unstable(middle).1;
+    samples
+        .into_iter()
+        .max_by_key(|&c| brightness(c).abs_diff(paper))
+        .unwrap_or(BLACK)
+}
+
 /// `span`'s polygon with its points in reading order, the edge from the
 /// first to the second running along the text's upper side, and whether
 /// the span stands on its end.
@@ -294,10 +370,28 @@ mod tests {
 
     /// A 600 x 800 pt page rendered at 300 x 400 px: one pixel is two
     /// points, and pixel `y` grows down from the page's top.
+    /// Black print fills every fourth column of pixels on white paper.
     fn rendered() -> RenderedPage {
+        rendered_in([0, 0, 0], 0.0..300.0)
+    }
+
+    /// As [`rendered`], with the print `ink` between pixels `inked` across
+    /// and black elsewhere.
+    fn rendered_in(ink: [u8; 3], inked: std::ops::Range<f32>) -> RenderedPage {
         let transform =
             PageTransform::from_corners(300, 400, (0.0, 800.0), (600.0, 800.0), (0.0, 0.0))
                 .unwrap();
+        let mut pixels = vec![255; 900 * 400];
+        for y in 0..400 {
+            for x in (1..300).step_by(4) {
+                let colour = if inked.contains(&(x as f32)) {
+                    ink
+                } else {
+                    [0, 0, 0]
+                };
+                pixels[y * 900 + x * 3..y * 900 + x * 3 + 3].copy_from_slice(&colour);
+            }
+        }
         RenderedPage::new(
             1,
             600.0,
@@ -306,7 +400,7 @@ mod tests {
             400,
             900,
             RenderPixelFormat::Rgb8,
-            vec![255; 900 * 400],
+            pixels,
             transform,
         )
         .unwrap()
@@ -402,6 +496,41 @@ mod tests {
         let dark = PageCovers::for_test(&[(area(60.0, 100.0, 10.0), Some([0, 0, 128]))]);
         assert_eq!(drop_covered_words(&mut spans, &dark, &rendered()), 1);
         assert_eq!(texts(&spans), ["lead", "tail"]);
+    }
+
+    #[test]
+    fn a_highlight_is_judged_against_the_ink_the_render_shows() {
+        // A mid-grey highlight is well apart from black but close to red.
+        let grey = PageCovers::for_test(&[(area(10.0, 150.0, 10.0), Some([128, 128, 128]))]);
+        let mut spans = vec![span("black red", 10.0, 10.0)];
+        let render = rendered_in([200, 30, 30], 60.0..100.0);
+        assert_eq!(drop_covered_words(&mut spans, &grey, &render), 1);
+        assert_eq!(texts(&spans), ["black"]);
+
+        // White print on a dark ground is read as white, not as the ground.
+        let mut pixels = vec![0u8; 3 * 9 * 3];
+        pixels[3 * 13..3 * 14].copy_from_slice(&[255, 255, 255]);
+        let transform =
+            PageTransform::from_corners(9, 3, (0.0, 3.0), (9.0, 3.0), (0.0, 0.0)).unwrap();
+        let page = RenderedPage::new(
+            1,
+            9.0,
+            3.0,
+            9,
+            3,
+            27,
+            RenderPixelFormat::Rgb8,
+            pixels,
+            transform,
+        )
+        .unwrap();
+        let quad = ImageQuad::new([
+            ImagePoint::new(0.0, 0.0),
+            ImagePoint::new(9.0, 0.0),
+            ImagePoint::new(9.0, 3.0),
+            ImagePoint::new(0.0, 3.0),
+        ]);
+        assert_eq!(ink_of(&page, &quad), [255, 255, 255]);
     }
 
     #[test]

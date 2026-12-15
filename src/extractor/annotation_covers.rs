@@ -101,13 +101,14 @@
 //!
 //! On a page that did not, a render-mode-3 word under a redaction would come
 //! back through that recovered text, or through OCR of the rendered page:
-//! the OCR render leaves highlights out with the other comments, and an
-//! unapplied redaction without an appearance draws nothing. So the OCR
-//! pipeline judges what PDFium recovers and what OCR reads by the same marks
-//! ([`PageCovers::covers_ocr_word`]): a word covered by half its box leaves,
-//! and is counted as hidden text (`vision::ocr_covers`). A highlight hides a
-//! recognised word when it is within contrast 3 of black, since OCR gives no
-//! colour.
+//! the OCR render leaves highlights and unapplied redactions out with the
+//! comments. So the OCR pipeline judges what PDFium recovers and what OCR
+//! reads by the same marks ([`PageCovers::covers_ocr_word_in`]): a word
+//! covered by half its box leaves, and is counted as hidden text
+//! (`vision::ocr_covers`). A highlight hides a recognised word when it is
+//! within contrast 3 of the ink the render shows under the word, and a
+//! recovered word when it is within contrast 3 of black, as the text
+//! layer's colours are not read.
 
 use lopdf::{Dictionary, Document, Object, ObjectId};
 
@@ -275,32 +276,46 @@ impl PageCovers {
         self.covers.extend(covered);
     }
 
-    /// Whether a mark covers a word OCR read from the rendered page, `word`
-    /// its box in the page's user space: one box of a mark that hides black
-    /// ink (the colour of the scan's print is not known) holds at least
-    /// [`WORD_FRACTION`] of it. A word with no area is covered when such a
-    /// box holds its centre, as no share of it can be measured; one that is
-    /// not finite cannot be placed, and is covered when the page has any
-    /// mark.
+    /// Whether a mark covers a word printed in black that the OCR pipeline
+    /// recovered or read, `word` its box in the page's user space (see
+    /// [`covers_ocr_word_in`](Self::covers_ocr_word_in)).
     #[cfg(all(feature = "ocr", not(target_arch = "wasm32")))]
     pub(crate) fn covers_ocr_word(&self, word: [f32; 4]) -> bool {
+        self.covers_ocr_word_in(word, || BLACK)
+    }
+
+    /// Whether a mark covers a word OCR read from the rendered page, `word`
+    /// its box in the page's user space: one box of a mark holds at least
+    /// [`WORD_FRACTION`] of it, and a highlight's is within
+    /// [`COVER_CONTRAST`] of the word's ink, which `ink` gives (read only
+    /// when a highlight's box holds the word). A word with no area is
+    /// covered when such a box holds its centre, as no share of it can be
+    /// measured; one that is not finite cannot be placed, and is covered
+    /// when the page has any mark.
+    #[cfg(all(feature = "ocr", not(target_arch = "wasm32")))]
+    pub(crate) fn covers_ocr_word_in(&self, word: [f32; 4], ink: impl FnOnce() -> [u8; 3]) -> bool {
         if !word.iter().all(|v| v.is_finite()) {
             return !self.covers.is_empty();
         }
         let [x0, y0, x1, y1] = word;
         let area = (x1 - x0) * (y1 - y0);
+        let mut ink = Some(ink);
+        let mut colour = None;
         self.covers.iter().any(|cover| {
-            if let Hides::LowContrast(mark) = cover.hides {
-                if contrast(BLACK, mark) >= COVER_CONTRAST {
-                    return false;
-                }
+            let holds = if area > 0.0 {
+                overlap(cover.area, word) >= WORD_FRACTION * area
+            } else {
+                let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+                let [a0, b0, a1, b1] = cover.area;
+                (a0..=a1).contains(&cx) && (b0..=b1).contains(&cy)
+            };
+            let Hides::LowContrast(mark) = cover.hides else {
+                return holds;
+            };
+            holds && {
+                let ink = *colour.get_or_insert_with(|| ink.take().map_or(BLACK, |ink| ink()));
+                contrast(ink, mark) < COVER_CONTRAST
             }
-            if area > 0.0 {
-                return overlap(cover.area, word) >= WORD_FRACTION * area;
-            }
-            let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
-            let [a0, b0, a1, b1] = cover.area;
-            (a0..=a1).contains(&cx) && (b0..=b1).contains(&cy)
         })
     }
 
