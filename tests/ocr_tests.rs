@@ -473,6 +473,14 @@ fn ocr_leaves_out_words_under_a_covering_annotation() {
             &["Account", "Routing", "joinedtaila", "joinedtailb"][..],
             2,
         ),
+        // The same in one run: native extraction drops the characters
+        // the mark holds by half, and OCR reads none under it.
+        (
+            "cover_single_run_token",
+            &["1234", "5678"][..],
+            &["Account", "Routing", "singletaila", "singletailb"][..],
+            2,
+        ),
     ] {
         let result = force_ocr(
             &format!("tests/fixtures/visibility/{fixture}.pdf"),

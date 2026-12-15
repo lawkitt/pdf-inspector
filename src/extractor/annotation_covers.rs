@@ -57,8 +57,15 @@
 //! [`UNMEASURED_REACH`] of its height per character to either side of it,
 //! and is covered when any covering box touches that box.
 //!
+//! A word the rule keeps is then judged a character at a time: a character
+//! goes when one mark's box holds [`WORD_FRACTION`] of its box, so a mark
+//! over the end of a token (`Account:1234` under a mark on `1234`) takes
+//! the characters it covers and the rest of the word stays
+//! (lawkitt/mdoc#1850). A run that stands for other text (`/ActualText`) is
+//! one word and is not judged by character.
+//!
 //! A run whose words are all covered is left out whole. A run with covered
-//! and uncovered words is split at the boundaries between them into
+//! and uncovered words or characters is split at the boundaries between them into
 //! consecutive pieces of one kind, the whitespace at each cut dropped, every
 //! piece placed by the same per-character share; the covered pieces are
 //! left out and count, with the rest of the page's hidden runs, in
@@ -516,16 +523,37 @@ impl PageCovers {
                 });
             }
         }
-        for word in &mut words {
-            let (left, right) = span(item, chars.len(), word.start, word.end, reads_back);
-            let word_box = [left, bottom, right, top];
-            let area = (word_box[2] - word_box[0]) * (word_box[3] - word_box[1]);
-            word.covered = area > 0.0
-                && hiding
-                    .iter()
-                    .any(|cover| overlap(*cover, word_box) >= WORD_FRACTION * area);
+        let covers_box = |start: usize, end: usize| {
+            let (left, right) = span(item, chars.len(), start, end, reads_back);
+            let area = (right - left) * (top - bottom);
+            area > 0.0
+                && hiding.iter().any(|cover| {
+                    overlap(*cover, [left, bottom, right, top]) >= WORD_FRACTION * area
+                })
+        };
+        let mut pieces = Vec::with_capacity(words.len());
+        for mut word in words {
+            word.covered = covers_box(word.start, word.end);
+            if word.covered || one_word {
+                pieces.push(word);
+                continue;
+            }
+            // A word the rule keeps loses the characters a mark covers by
+            // half: `Account:1234` under a mark on `1234` keeps `Account:`.
+            let mut start = word.start;
+            for i in word.start..word.end {
+                let covered = covers_box(i, i + 1);
+                if i + 1 == word.end || covers_box(i + 1, i + 2) != covered {
+                    pieces.push(Word {
+                        start,
+                        end: i + 1,
+                        covered,
+                    });
+                    start = i + 1;
+                }
+            }
         }
-        Some(words)
+        Some(pieces)
     }
 }
 
@@ -1010,9 +1038,22 @@ mod tests {
     }
 
     #[test]
+    fn a_box_over_part_of_a_word_takes_the_characters_it_covers() {
+        // Over 40% of "beta" (x 130..138): all of "be", none of "ta".
+        let page = covers(&[([130.0, 690.0, 138.0, 715.0], Hides::All)]);
+        let (items, covered) = split(&page, vec![line()]);
+        let texts: Vec<&str> = items.iter().map(|i| i.text.as_str()).collect();
+        assert_eq!(texts, ["alpha", "be", "ta gamma"]);
+        assert_eq!(covered, [false, true, false]);
+        assert_eq!(items[1].x, 130.0);
+        assert_eq!(items[1].width, 10.0);
+        assert_eq!(items[2].x, 140.0);
+    }
+
+    #[test]
     fn a_grazing_box_leaves_the_word() {
-        // Over 40% of "beta" (x 130..138).
-        let page = covers(&[([120.0, 690.0, 138.0, 715.0], Hides::All)]);
+        // A sliver over 38% of the "b" of "beta" (x 130..135), under half of it.
+        let page = covers(&[([129.0, 690.0, 131.9, 715.0], Hides::All)]);
         let (items, covered) = split(&page, vec![line()]);
         assert_eq!(items.len(), 1);
         assert_eq!(covered, [false]);

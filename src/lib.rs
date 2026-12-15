@@ -243,8 +243,9 @@ pub struct PageRepeatedLines {
 /// So are the words an annotation covers: an unapplied `/Redact` whatever
 /// its flags, an opaque filled `/Square` whatever its colour, and a
 /// `/Highlight` too dark to read the text through. A word is covered when
-/// one of the mark's boxes holds at least half of it; a run partly covered
-/// loses only the covered words. With the `ocr` feature, OCR does not read
+/// one of the mark's boxes holds at least half of it, and a word that is
+/// not loses the characters one box holds at least half of; a run partly
+/// covered loses only what is covered. With the `ocr` feature, OCR does not read
 /// what lies under such a mark (the render is painted over there first),
 /// words OCR reads or PDFium recovers under one leave the same way, and
 /// both are counted here too.
