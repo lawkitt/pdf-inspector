@@ -248,6 +248,14 @@ version and date. Earlier releases are described in their
   instead of the wider axis, so runs of short body lines no longer come out
   as stray `##` headings; its box keeps the full glyph height
   (firecrawl/pdf-inspector#688).
+- A tagged table whose body rows have fewer cells than its complete tagged
+  header (a blank cell with no tag) keeps each cell in its column: the
+  shorter rows are matched to the header cells' positions, an explicit
+  blank tag holds its column, and text from two tagged cells is no longer
+  joined into one run before table detection. Before, the cells were
+  placed in order and the row padded at the end, so a balance could move
+  under Deposits. Per-page Markdown extraction reads the same tags
+  (firecrawl/pdf-inspector#679).
 - Content in an optional-content layer that the document's default
   configuration turns off (`/OCProperties /D`: listed in `/OFF`, or not
   listed in `/ON` under `/BaseState /OFF`) is left out of the Markdown and
