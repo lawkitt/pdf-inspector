@@ -790,6 +790,122 @@ fn cover_single_run_token() -> Fixture {
     }
 }
 
+/// The advance of `text` in Helvetica at `SIZE` under `tc Tc tw Tw tz Tz`.
+fn spaced_width(text: &str, tc: f32, tw: f32, tz: f32) -> f32 {
+    text.chars()
+        .map(|c| {
+            f32::from(helvetica_width(c)) * SIZE / 1000.0 + tc + if c == ' ' { tw } else { 0.0 }
+        })
+        .sum::<f32>()
+        * tz
+        / 100.0
+}
+
+/// Case 6 in one proportional run: digits between runs of wide and narrow
+/// letters (`WWWWWWWW 1234 iiiiiiiiiiii`), a mark tight over the digits.
+/// Each glyph is placed by its own advance, `Tc`, `Tw` and `Tz` included;
+/// an equal share of the run's width per character would put the digits
+/// under the `W`s, miss them, and take letters instead (lawkitt/mdoc#1863).
+fn cover_proportional_run() -> Fixture {
+    let mut page = Page::new();
+    let lines: [(&str, &str, &str, &str, f32, f32, f32); 3] = [
+        (
+            "WWWWWWWW",
+            "1234",
+            "iiiiiiiiiiii",
+            "Redact",
+            0.0,
+            0.0,
+            100.0,
+        ),
+        ("iiiiiiiiii", "5678", "WWWWWW", "Highlight", 0.0, 0.0, 100.0),
+        ("WWWWWWW", "9012", "iiiiiiiiiii", "Redact", 1.5, 4.0, 80.0),
+    ];
+    for (lead, digits, tail, subtype, tc, tw, tz) in lines {
+        let y = page.next_y();
+        let lead_run = format!("{lead} ");
+        let x_digits = LEFT + spaced_width(&lead_run, tc, tw, tz);
+        // Its last glyph's spacing lies past what the digits paint.
+        let x_end = x_digits + spaced_width(digits, tc, tw, tz) - tc * tz / 100.0;
+        page.content.push_str(&format!(
+            "BT /F1 {SIZE} Tf {tc} Tc {tw} Tw {tz} Tz {LEFT} {y} Td ({lead_run}{digits} {tail}) Tj ET\n"
+        ));
+        let b = grow([x_digits, y - 0.25 * SIZE, x_end, y + SIZE], 0.5);
+        let mut extra = match subtype {
+            "Highlight" => dictionary! { "C" => nums(&[0.0, 0.0, 0.0]) },
+            _ => dictionary! {},
+        };
+        if subtype == "Highlight" {
+            extra.set("QuadPoints", quad(b));
+        }
+        page.annots.push(annot(subtype, b, extra));
+        page.hidden_case(&lead.to_lowercase(), digits, &tail.to_lowercase());
+    }
+    Fixture {
+        file: "cover_proportional_run.pdf",
+        cases: "6",
+        title: "Marks over the digits of a proportional run",
+        pages: vec![page],
+    }
+}
+
+/// Case 6 under `/ActualText`: the replacement `Account:1234` says nothing
+/// of which glyph each of its characters stands for, so a mark over one of
+/// the span's glyphs (the digits) takes all of it, and a sliver over under
+/// half of any glyph takes none (lawkitt/mdoc#1863).
+fn cover_actual_text() -> Fixture {
+    let mut page = Page::new();
+    let lines: [(&str, &str, &str, bool); 2] = [
+        ("Account:", "1234", "actualtaila", true),
+        ("Routing:", "5678", "actualtailb", false),
+    ];
+    for (lead, digits, tail, covered) in lines {
+        let y = page.next_y();
+        let token = format!("{lead}{digits}");
+        let x_tail = LEFT + text_width(&token) + GAP;
+        page.content.push_str(&format!(
+            "BT /F1 {SIZE} Tf 0 g {LEFT} {y} Td /Span << /ActualText ({token}) >> BDC ({token}) Tj EMC ET\n"
+        ));
+        page.run(x_tail, y, tail, BLACK_TEXT);
+        let x_digits = LEFT + text_width(lead);
+        // The digits, or a sliver over a quarter of the first digit and its
+        // full height: under half of any glyph.
+        let mark = if covered {
+            grow(
+                [
+                    x_digits,
+                    y - 0.25 * SIZE,
+                    x_digits + text_width(digits),
+                    y + SIZE,
+                ],
+                1.0,
+            )
+        } else {
+            [
+                x_digits,
+                y - 0.25 * SIZE - 3.0,
+                x_digits + 0.25 * text_width(&digits[..1]),
+                y + SIZE + 3.0,
+            ]
+        };
+        page.annots.push(annot("Redact", mark, dictionary! {}));
+        let lead_word = lead.to_lowercase().replace(':', "");
+        if covered {
+            page.expect_in(&[tail]);
+            page.expected_out.extend([lead_word, digits.to_string()]);
+            page.hidden += 1;
+        } else {
+            page.visible_case(&[&lead_word, digits, tail]);
+        }
+    }
+    Fixture {
+        file: "cover_actual_text.pdf",
+        cases: "6",
+        title: "Marks over part of an ActualText span",
+        pages: vec![page],
+    }
+}
+
 /// Dots per inch of the drawn scan.
 const SCAN_DPI: f32 = 200.0;
 
@@ -1340,6 +1456,8 @@ fn main() {
         write(|_, _| malformed_annots(), &dir),
         write(|_, _| render_mode_fill_stroke(), &dir),
         write(|_, _| cover_form_field(), &dir),
+        write(|_, _| cover_proportional_run(), &dir),
+        write(|_, _| cover_actual_text(), &dir),
     ];
     let expected = json!({
         "generator": "examples/annotation_cover_fixtures.rs",

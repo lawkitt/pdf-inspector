@@ -533,6 +533,55 @@
         }
       ],
       "title": "A form field value under a redaction"
+    },
+    {
+      "cases": "6",
+      "file": "cover_proportional_run.pdf",
+      "pages": [
+        {
+          "hidden_stretches": 3,
+          "in": [
+            "wwwwwwww",
+            "iiiiiiiiiiii",
+            "iiiiiiiiii",
+            "wwwwww",
+            "wwwwwww",
+            "iiiiiiiiiii"
+          ],
+          "invisible_stretches": 0,
+          "needs_ocr": false,
+          "out": [
+            "1234",
+            "5678",
+            "9012"
+          ],
+          "page": 1
+        }
+      ],
+      "title": "Marks over the digits of a proportional run"
+    },
+    {
+      "cases": "6",
+      "file": "cover_actual_text.pdf",
+      "pages": [
+        {
+          "hidden_stretches": 1,
+          "in": [
+            "actualtaila",
+            "routing",
+            "5678",
+            "actualtailb"
+          ],
+          "invisible_stretches": 0,
+          "needs_ocr": false,
+          "out": [
+            "account",
+            "1234"
+          ],
+          "page": 1
+        }
+      ],
+      "title": "Marks over part of an ActualText span"
     }
   ],
   "generator": "examples/annotation_cover_fixtures.rs"

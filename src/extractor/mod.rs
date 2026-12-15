@@ -12,6 +12,7 @@ pub(crate) mod content_stream;
 pub(crate) mod display_frame;
 pub(crate) mod fonts;
 pub(crate) mod geometry;
+mod glyph_boxes;
 pub(crate) mod hidden_paint;
 pub(crate) mod invisible;
 mod layout;

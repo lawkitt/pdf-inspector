@@ -1,0 +1,58 @@
+%PDF-1.4
+%Л­Ро
+1 0 obj
+<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding/FirstChar 32/LastChar 126/Widths[278 556 556 556 556 889 556 556 333 333 556 556 278 333 278 556 556 556 556 556 556 556 556 556 556 556 278 278 556 556 556 556 556 667 667 722 722 667 611 778 722 278 500 667 556 833 722 778 667 778 722 667 611 722 667 944 667 667 611 556 556 556 556 556 556 556 556 500 556 556 278 556 556 222 222 500 222 833 556 556 556 556 333 500 278 556 500 722 500 500 500 556 556 556 556]>>
+endobj
+2 0 obj
+<</Type/Pages/Kids[6 0 R]/Count 1>>
+endobj
+3 0 obj
+<</Length 1314>>stream
+BT /F1 11 Tf 0 g 72 720 Td /Span << /ActualText (Account:1234) >> BDC (Account:1234) Tj EMC ET
+BT /F1 11 Tf 0 Tr 0 g 142.323 720 Td (actualtaila) Tj ET
+BT /F1 11 Tf 0 g 72 690 Td /Span << /ActualText (Routing:5678) >> BDC (Routing:5678) Tj EMC ET
+BT /F1 11 Tf 0 Tr 0 g 140.48601 690 Td (actualtailb) Tj ET
+BT /F1 11 Tf 0 g 72 300 Td (This paragraph of ordinary visible text keeps every fixture page a text page.) Tj ET
+BT /F1 11 Tf 0 g 72 286 Td (It carries enough characters for the detector to read the page as text,) Tj ET
+BT /F1 11 Tf 0 g 72 272 Td (even when the page also draws a picture somewhere above it.) Tj ET
+BT /F1 11 Tf 0 g 72 258 Td (None of these lines is ever hidden, covered or drawn in a pale colour.) Tj ET
+BT /F1 11 Tf 0 g 72 244 Td (They sit well below the band where each fixture draws its own cases.) Tj ET
+BT /F1 11 Tf 0 g 72 230 Td (A page that draws an image needs ten text operators to count as text,) Tj ET
+BT /F1 11 Tf 0 g 72 216 Td (so the paragraph runs on for a few more lines than it otherwise would.) Tj ET
+BT /F1 11 Tf 0 g 72 202 Td (Each line is a separate show operator in plain black Helvetica.) Tj ET
+BT /F1 11 Tf 0 g 72 188 Td (The words themselves carry no meaning beyond filling the page.) Tj ET
+BT /F1 11 Tf 0 g 72 174 Td (This is the last line of the paragraph.) Tj ET
+
+endstream 
+endobj
+4 0 obj
+<</Type/Annot/Subtype/Redact/Rect[113.800995 716.25 140.265 732]>>
+endobj
+5 0 obj
+<</Type/Annot/Subtype/Redact/Rect[112.964005 684.25 114.493004 704]>>
+endobj
+6 0 obj
+<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 1 0 R>>/XObject<<>>>>/Contents 3 0 R/Annots[4 0 R 5 0 R]>>
+endobj
+7 0 obj
+<</Type/Catalog/Pages 2 0 R>>
+endobj
+8 0 obj
+<</Title(Marks over part of an ActualText span)/Subject(Synthetic test fixture.)/Producer(pdf-inspector examples/annotation_cover_fixtures.rs)>>
+endobj
+xref
+0 9
+0000000000 65535 f 
+0000000015 00000 n 
+0000000517 00000 n 
+0000000568 00000 n 
+0000001932 00000 n 
+0000002014 00000 n 
+0000002099 00000 n 
+0000002243 00000 n 
+0000002288 00000 n 
+trailer
+<</Root 7 0 R/Info 8 0 R/Size 9>>
+startxref
+2448
+%%EOF

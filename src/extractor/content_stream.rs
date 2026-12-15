@@ -23,6 +23,7 @@ use super::geometry::{
     advanced_tm, estimated_advance_for_glyphs, estimated_advance_ts, normalize_degrees,
     reading_direction, rise_adjusted, scaled_run_geometry, PageRotation, RunGeometry,
 };
+use super::glyph_boxes::{GlyphBox, GlyphPen, ItemGlyphs};
 use super::hidden_paint::{drop_hidden_runs, HiddenText, PaintLog, ShownRun, SpanRuns};
 use super::invisible::{blank_show, InvisibleText};
 use super::text_paint::{PaintResources, TextPaint};
@@ -948,6 +949,15 @@ pub(crate) fn extract_page_text_items_with_options(
     // What the page has painted so far, and how each item was shown against
     // it, parallel to `items` like its clip (see `hidden_paint`).
     let mut paint_log = PaintLog::page(doc, page_id);
+    // The page's covering marks, read before its runs: on a page with any,
+    // the glyphs of each run are placed for them (see `glyph_boxes`).
+    let covers =
+        super::annotation_covers::PageCovers::read(doc, page_id, page_num, paint_log.layers());
+    let measure_glyphs = !covers.is_empty();
+    let mut item_glyphs = ItemGlyphs::new();
+    // The glyphs painted inside the current ActualText span, while every
+    // font that painted them had width metrics.
+    let mut actual_text_glyphs: Vec<GlyphBox> = Vec::new();
     let mut item_runs: Vec<ShownRun> = Vec::new();
     let mut shown_run = ShownRun::default();
     let mut span_runs: Option<SpanRuns> = None;
@@ -1270,6 +1280,7 @@ pub(crate) fn extract_page_text_items_with_options(
                             if actual_text_glyph_tm.is_some() {
                                 actual_text_estimate_ts = 0.0;
                                 actual_text_glyphs_measured = true;
+                                actual_text_glyphs.clear();
                             }
                             actual_text_glyph_visible = text_rendering_mode != 3;
                             actual_text_glyph_tm = Some(text_matrix);
@@ -1300,6 +1311,22 @@ pub(crate) fn extract_page_text_items_with_options(
                                 current_font_size,
                                 text_rendering_mode,
                             );
+                            if let (true, Some(raw), Some(pen)) = (
+                                measure_glyphs,
+                                get_operand_bytes(&op.operands[0]),
+                                font_widths.get(&current_font).and_then(|font| {
+                                    GlyphPen::new(
+                                        font,
+                                        current_font_size,
+                                        char_spacing,
+                                        word_spacing,
+                                        &combined,
+                                        horizontal_scale,
+                                    )
+                                }),
+                            ) {
+                                pen.measure(raw, 0.0, None, &mut actual_text_glyphs);
+                            }
                         }
                         let cursor_ts = w_ts_opt.unwrap_or(estimate_ts);
                         text_matrix[4] += cursor_ts * horizontal_scale * text_matrix[0];
@@ -1406,6 +1433,42 @@ pub(crate) fn extract_page_text_items_with_options(
                             }
                             let painted_bold = paintable_fonts.contains(&current_font)
                                 && text_paint.adds_bold(&text, rendered_size, base_font, &ctm);
+                            if let (true, Some(raw), Some(pen)) = (
+                                measure_glyphs,
+                                get_operand_bytes(&op.operands[0]),
+                                font_widths.get(&current_font).and_then(|font| {
+                                    GlyphPen::new(
+                                        font,
+                                        current_font_size,
+                                        char_spacing,
+                                        word_spacing,
+                                        &combined,
+                                        horizontal_scale,
+                                    )
+                                }),
+                            ) {
+                                // Decoded code by code on a copy of the CMap decisions, so
+                                // the text extracted is what it would be without the marks.
+                                let mut probe = cmap_decisions.clone();
+                                let mut decode = |code: &Object| {
+                                    extract_text_from_operand(
+                                        code,
+                                        &current_font,
+                                        font_base_names.get(&current_font).map(|s| s.as_str()),
+                                        font_cmaps,
+                                        &font_tounicode_refs,
+                                        &inline_cmaps,
+                                        &font_encodings,
+                                        &encoding_cache,
+                                        &mut probe,
+                                        &font_widths,
+                                        &font_kinds,
+                                    )
+                                };
+                                let mut glyphs = Vec::new();
+                                pen.measure(raw, 0.0, Some(&mut decode), &mut glyphs);
+                                item_glyphs.insert(items.len(), glyphs);
+                            }
                             let paint = text_paint.run_paint();
                             items.push(TextItem {
                                 text: expand_ligatures(&text),
@@ -1542,8 +1605,12 @@ pub(crate) fn extract_page_text_items_with_options(
 
                         // Track sub-items for column-gap splitting:
                         // (text, start_width_ts, end_width_ts)
-                        let mut sub_items: Vec<(String, f32, f32, f32, bool)> = Vec::new();
+                        let mut sub_items: Vec<(String, f32, f32, f32, bool, Vec<GlyphBox>)> =
+                            Vec::new();
                         let mut current_text = String::new();
+                        // The boxes of `current_text`'s glyphs, on a page
+                        // with covering marks (see `glyph_boxes`).
+                        let mut current_glyphs: Vec<GlyphBox> = Vec::new();
                         let mut current_symbol_rewrite = false;
                         let mut current_estimate_ts: f32 = 0.0; // metric-less estimate of `current_text`
                         let mut sub_start_width_ts: f32 = 0.0;
@@ -1606,6 +1673,7 @@ pub(crate) fn extract_page_text_items_with_options(
                                             total_width_ts,
                                             std::mem::take(&mut current_estimate_ts),
                                             std::mem::take(&mut current_symbol_rewrite),
+                                            std::mem::take(&mut current_glyphs),
                                         ));
                                         total_width_ts += displacement;
                                         sub_start_width_ts = total_width_ts;
@@ -1654,6 +1722,7 @@ pub(crate) fn extract_page_text_items_with_options(
                                             total_width_ts,
                                             std::mem::take(&mut current_estimate_ts),
                                             std::mem::take(&mut current_symbol_rewrite),
+                                            std::mem::take(&mut current_glyphs),
                                         ));
                                         total_width_ts += displacement;
                                         sub_start_width_ts = total_width_ts;
@@ -1700,6 +1769,7 @@ pub(crate) fn extract_page_text_items_with_options(
                                     if actual_text_glyph_tm.is_some() {
                                         actual_text_estimate_ts = 0.0;
                                         actual_text_glyphs_measured = true;
+                                        actual_text_glyphs.clear();
                                     }
                                     actual_text_glyph_visible = text_rendering_mode != 3;
                                     actual_text_glyph_tm = Some(advanced_tm(
@@ -1783,6 +1853,22 @@ pub(crate) fn extract_page_text_items_with_options(
                                         current_font_size,
                                         text_rendering_mode,
                                     );
+                                    if let (true, Some(raw), Some(pen)) = (
+                                        measure_glyphs,
+                                        get_operand_bytes(element),
+                                        font_info.and_then(|font| {
+                                            GlyphPen::new(
+                                                font,
+                                                current_font_size,
+                                                char_spacing,
+                                                word_spacing,
+                                                &combined,
+                                                horizontal_scale,
+                                            )
+                                        }),
+                                    ) {
+                                        pen.measure(raw, 0.0, None, &mut actual_text_glyphs);
+                                    }
                                 }
                             }
                             if !is_invisible {
@@ -1857,6 +1943,51 @@ pub(crate) fn extract_page_text_items_with_options(
                                         _ => text,
                                     };
                                     current_text.push_str(&text);
+                                    let glyph_origin = multiply_matrices(
+                                        &rise_adjusted(&text_matrix, text_rise),
+                                        &ctm,
+                                    );
+                                    if let (true, Some(raw), Some(pen)) = (
+                                        measure_glyphs,
+                                        get_operand_bytes(element),
+                                        font_info.and_then(|font| {
+                                            GlyphPen::new(
+                                                font,
+                                                current_font_size,
+                                                char_spacing,
+                                                word_spacing,
+                                                &glyph_origin,
+                                                horizontal_scale,
+                                            )
+                                        }),
+                                    ) {
+                                        // Decoded code by code on a copy of the CMap decisions, so
+                                        // the text extracted is what it would be without the marks.
+                                        let mut probe = cmap_decisions.clone();
+                                        let mut decode = |code: &Object| {
+                                            extract_text_from_operand(
+                                                code,
+                                                &current_font,
+                                                font_base_names
+                                                    .get(&current_font)
+                                                    .map(|s| s.as_str()),
+                                                font_cmaps,
+                                                &font_tounicode_refs,
+                                                &inline_cmaps,
+                                                &font_encodings,
+                                                &encoding_cache,
+                                                &mut probe,
+                                                &font_widths,
+                                                &font_kinds,
+                                            )
+                                        };
+                                        pen.measure(
+                                            raw,
+                                            element_start_width_ts,
+                                            Some(&mut decode),
+                                            &mut current_glyphs,
+                                        );
+                                    }
                                     current_symbol_rewrite |= legacy_symbol_rewrite;
                                 }
                             }
@@ -1869,6 +2000,7 @@ pub(crate) fn extract_page_text_items_with_options(
                                 total_width_ts,
                                 current_estimate_ts,
                                 current_symbol_rewrite,
+                                current_glyphs,
                             ));
                         } else if !is_invisible && sub_items.is_empty() && !current_text.is_empty()
                         {
@@ -1921,8 +2053,14 @@ pub(crate) fn extract_page_text_items_with_options(
                             // per-sub-run geometry (mirrored matrices) still
                             // votes per sub-run, symmetric with candidates.
                             let mut op_backtrack_voted = false;
-                            for (text, start_w, end_w, estimate_ts, legacy_symbol_rewrite) in
-                                &sub_items
+                            for (
+                                text,
+                                start_w,
+                                end_w,
+                                estimate_ts,
+                                legacy_symbol_rewrite,
+                                glyphs,
+                            ) in &sub_items
                             {
                                 let offset_tm =
                                     advanced_tm(&text_matrix, *start_w, horizontal_scale);
@@ -1987,6 +2125,9 @@ pub(crate) fn extract_page_text_items_with_options(
                                 }
                                 let painted_bold = paintable_fonts.contains(&current_font)
                                     && text_paint.adds_bold(text, rendered_size, base_font, &ctm);
+                                if !glyphs.is_empty() {
+                                    item_glyphs.insert(items.len(), glyphs.clone());
+                                }
                                 let paint = text_paint.run_paint();
                                 items.push(TextItem {
                                     text: expand_ligatures(text),
@@ -2095,6 +2236,7 @@ pub(crate) fn extract_page_text_items_with_options(
                     if actual_text_glyph_tm.is_some() {
                         actual_text_estimate_ts = 0.0;
                         actual_text_glyphs_measured = true;
+                        actual_text_glyphs.clear();
                     }
                     actual_text_glyph_visible = text_rendering_mode != 3;
                     actual_text_glyph_tm = Some(text_matrix);
@@ -2162,6 +2304,22 @@ pub(crate) fn extract_page_text_items_with_options(
                         current_font_size,
                         text_rendering_mode,
                     );
+                    if let (true, Some(raw), Some(pen)) = (
+                        measure_glyphs,
+                        show_operand.and_then(get_operand_bytes),
+                        font_widths.get(&current_font).and_then(|font| {
+                            GlyphPen::new(
+                                font,
+                                current_font_size,
+                                char_spacing,
+                                word_spacing,
+                                &combined,
+                                horizontal_scale,
+                            )
+                        }),
+                    ) {
+                        pen.measure(raw, 0.0, None, &mut actual_text_glyphs);
+                    }
                 }
                 if text_rendering_mode == 3 && !include_invisible {
                     if let Some(raw) = show_operand
@@ -2243,6 +2401,42 @@ pub(crate) fn extract_page_text_items_with_options(
                             }
                             let painted_bold = paintable_fonts.contains(&current_font)
                                 && text_paint.adds_bold(&text, rendered_size, base_font, &ctm);
+                            if let (true, Some(raw), Some(pen)) = (
+                                measure_glyphs,
+                                get_operand_bytes(show_operand),
+                                font_widths.get(&current_font).and_then(|font| {
+                                    GlyphPen::new(
+                                        font,
+                                        current_font_size,
+                                        char_spacing,
+                                        word_spacing,
+                                        &combined,
+                                        horizontal_scale,
+                                    )
+                                }),
+                            ) {
+                                // Decoded code by code on a copy of the CMap decisions, so
+                                // the text extracted is what it would be without the marks.
+                                let mut probe = cmap_decisions.clone();
+                                let mut decode = |code: &Object| {
+                                    extract_text_from_operand(
+                                        code,
+                                        &current_font,
+                                        font_base_names.get(&current_font).map(|s| s.as_str()),
+                                        font_cmaps,
+                                        &font_tounicode_refs,
+                                        &inline_cmaps,
+                                        &font_encodings,
+                                        &encoding_cache,
+                                        &mut probe,
+                                        &font_widths,
+                                        &font_kinds,
+                                    )
+                                };
+                                let mut glyphs = Vec::new();
+                                pen.measure(raw, 0.0, Some(&mut decode), &mut glyphs);
+                                item_glyphs.insert(items.len(), glyphs);
+                            }
                             let paint = text_paint.run_paint();
                             items.push(TextItem {
                                 text: expand_ligatures(&text),
@@ -2399,6 +2593,7 @@ pub(crate) fn extract_page_text_items_with_options(
                                         style_cache,
                                         form_budget,
                                         &mut paint_log,
+                                        measure_glyphs,
                                     )
                                     .append_into(
                                         &mut items,
@@ -2409,6 +2604,7 @@ pub(crate) fn extract_page_text_items_with_options(
                                         &mut rtl_visual_runs,
                                         &mut form_runs,
                                         &mut invisible_text,
+                                        &mut item_glyphs,
                                     );
                                     // Form runs vote on page rotation like
                                     // page-stream runs — once per show
@@ -2484,6 +2680,7 @@ pub(crate) fn extract_page_text_items_with_options(
                     actual_text_estimate_ts = 0.0;
                     actual_text_glyph_count = 0;
                     actual_text_bounds = ActualTextBounds::default();
+                    actual_text_glyphs.clear();
                 }
                 marked_content_stack.push(MarkedContentEntry { actual_text, mcid });
             }
@@ -2598,6 +2795,12 @@ pub(crate) fn extract_page_text_items_with_options(
                                     let style =
                                         font_styles.get(&current_font).copied().unwrap_or_default();
                                     logical_text_items.push(items.len());
+                                    if measure_glyphs && actual_text_glyphs_measured {
+                                        item_glyphs.insert(
+                                            items.len(),
+                                            std::mem::take(&mut actual_text_glyphs),
+                                        );
+                                    }
                                     // The span's own glyphs were left out as they
                                     // were painted; the paint that made them
                                     // heavier is read now, from the paint state
@@ -3041,8 +3244,6 @@ pub(crate) fn extract_page_text_items_with_options(
     // an opaque square, a dark highlight; see `annotation_covers`) are left
     // out and counted the same way, `include_invisible` or not. Runs partly
     // covered are split first, so the words beside the mark stay.
-    let covers =
-        super::annotation_covers::PageCovers::read(doc, page_id, page_num, paint_log.layers());
     let covered = super::annotation_covers::split_covered_words(
         &covers,
         &mut items,
@@ -3050,6 +3251,7 @@ pub(crate) fn extract_page_text_items_with_options(
         &mut replaced_text,
         &mut item_coverage,
         &mut item_runs,
+        &item_glyphs,
     );
     let hidden_text = drop_hidden_runs(
         &mut items,

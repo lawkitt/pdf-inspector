@@ -1,6 +1,7 @@
 //! Form XObject and image XObject extraction.
 
 use super::fonts::{font_style, FontStyle};
+use super::glyph_boxes::{append_glyphs, GlyphBox, GlyphPen, ItemGlyphs};
 use super::hidden_paint::{PaintLog, ShownRun};
 use super::invisible::{blank_show, InvisibleText};
 use super::text_paint::{PaintResources, TextPaint};
@@ -216,6 +217,9 @@ pub(crate) struct ExtractedText {
     /// the page parser reports, so a hidden OCR layer drawn through a form
     /// still earns the `include_invisible` retry.
     pub(crate) invisible: InvisibleText,
+    /// The boxes of the glyphs of the items measured, by index into
+    /// `items` (see `glyph_boxes`).
+    pub(crate) item_glyphs: ItemGlyphs,
 }
 
 impl ExtractedText {
@@ -229,6 +233,7 @@ impl ExtractedText {
             rtl_visual_runs: Vec::new(),
             run_rotations: Vec::new(),
             invisible: InvisibleText::default(),
+            item_glyphs: ItemGlyphs::new(),
         }
     }
 
@@ -247,8 +252,10 @@ impl ExtractedText {
         rtl_visual_runs: &mut Vec<usize>,
         run_rotations: &mut Vec<f32>,
         invisible: &mut InvisibleText,
+        item_glyphs: &mut ItemGlyphs,
     ) {
         let base = items.len();
+        append_glyphs(item_glyphs, self.item_glyphs, base);
         rtl_visual_candidates.extend(self.rtl_visual_candidates.into_iter().map(|c| c + base));
         rtl_logical_runs.extend(self.rtl_logical_runs.into_iter().map(|c| c + base));
         rtl_visual_runs.extend(self.rtl_visual_runs.into_iter().map(|c| c + base));
@@ -284,6 +291,7 @@ pub(crate) fn extract_form_xobject_text(
     style_cache: &mut FontStyleCache,
     budget: &mut FormWalkBudget,
     paint_log: &mut PaintLog,
+    measure_glyphs: bool,
 ) -> ExtractedText {
     extract_form_xobject_text_inner(
         doc,
@@ -305,6 +313,7 @@ pub(crate) fn extract_form_xobject_text(
         0,
         budget,
         paint_log,
+        measure_glyphs,
     )
 }
 
@@ -329,6 +338,7 @@ fn extract_form_xobject_text_inner(
     depth: u8,
     budget: &mut FormWalkBudget,
     paint_log: &mut PaintLog,
+    measure_glyphs: bool,
 ) -> ExtractedText {
     let mut extracted = ExtractedText::new();
 
@@ -384,6 +394,7 @@ fn extract_form_xobject_text_inner(
     let rtl_visual_runs = &mut extracted.rtl_visual_runs;
     let run_rotations = &mut extracted.run_rotations;
     let invisible_text = &mut extracted.invisible;
+    let item_glyphs = &mut extracted.item_glyphs;
 
     // Get fonts from the Form's Resources
     let form_fonts = get_form_fonts(doc, &stream.dict, parent_fonts);
@@ -645,6 +656,7 @@ fn extract_form_xobject_text_inner(
                                         depth + 1,
                                         budget,
                                         paint_log,
+                                        measure_glyphs,
                                     )
                                     .append_into(
                                         items,
@@ -655,6 +667,7 @@ fn extract_form_xobject_text_inner(
                                         rtl_visual_runs,
                                         run_rotations,
                                         invisible_text,
+                                        item_glyphs,
                                     );
                                 }
                             }
@@ -997,6 +1010,42 @@ fn extract_form_xobject_text_inner(
                             }
                             let painted_bold = paintable_fonts.contains(&current_font)
                                 && text_paint.adds_bold(&text, rendered_size, base_font, &ctm);
+                            if let (true, Some(raw), Some(pen)) = (
+                                measure_glyphs,
+                                get_operand_bytes(show_operand),
+                                font_widths.get(&current_font).and_then(|font| {
+                                    GlyphPen::new(
+                                        font,
+                                        current_font_size,
+                                        char_spacing,
+                                        word_spacing,
+                                        &combined,
+                                        horizontal_scale,
+                                    )
+                                }),
+                            ) {
+                                // Decoded code by code on a copy of the CMap decisions, so
+                                // the text extracted is what it would be without the marks.
+                                let mut probe = cmap_decisions.clone();
+                                let mut decode = |code: &Object| {
+                                    extract_text_from_operand(
+                                        code,
+                                        &current_font,
+                                        font_base_names.get(&current_font).map(|s| s.as_str()),
+                                        font_cmaps,
+                                        &font_tounicode_refs,
+                                        &inline_cmaps,
+                                        &font_encodings,
+                                        &encoding_cache,
+                                        &mut probe,
+                                        &font_widths,
+                                        &font_kinds,
+                                    )
+                                };
+                                let mut glyphs = Vec::new();
+                                pen.measure(raw, 0.0, Some(&mut decode), &mut glyphs);
+                                item_glyphs.insert(items.len(), glyphs);
+                            }
                             let paint = text_paint.run_paint();
                             items.push(TextItem {
                                 text: expand_ligatures(&text),
@@ -1136,8 +1185,12 @@ fn extract_form_xobject_text_inner(
                         let (word_gap, split_gap) =
                             tj_gap_thresholds(space_threshold, tracking, baseline_horizontal);
 
-                        let mut sub_items: Vec<(String, f32, f32, f32, bool)> = Vec::new();
+                        let mut sub_items: Vec<(String, f32, f32, f32, bool, Vec<GlyphBox>)> =
+                            Vec::new();
                         let mut current_text = String::new();
+                        // The boxes of `current_text`'s glyphs, on a page
+                        // with covering marks (see `glyph_boxes`).
+                        let mut current_glyphs: Vec<GlyphBox> = Vec::new();
                         let mut current_symbol_rewrite = false;
                         let mut current_estimate_ts: f32 = 0.0; // metric-less estimate of `current_text`
                         let mut sub_start_width_ts: f32 = 0.0;
@@ -1196,6 +1249,7 @@ fn extract_form_xobject_text_inner(
                                             total_width_ts,
                                             std::mem::take(&mut current_estimate_ts),
                                             std::mem::take(&mut current_symbol_rewrite),
+                                            std::mem::take(&mut current_glyphs),
                                         ));
                                         total_width_ts += displacement;
                                         sub_start_width_ts = total_width_ts;
@@ -1241,6 +1295,7 @@ fn extract_form_xobject_text_inner(
                                             total_width_ts,
                                             std::mem::take(&mut current_estimate_ts),
                                             std::mem::take(&mut current_symbol_rewrite),
+                                            std::mem::take(&mut current_glyphs),
                                         ));
                                         total_width_ts += displacement;
                                         sub_start_width_ts = total_width_ts;
@@ -1276,6 +1331,7 @@ fn extract_form_xobject_text_inner(
                                     );
                                 }
                             }
+                            let element_start_width_ts = total_width_ts;
                             if let Some(fi) = font_info {
                                 if let Some(raw_bytes) = get_operand_bytes(element) {
                                     total_width_ts += compute_string_width_ts(
@@ -1378,6 +1434,51 @@ fn extract_form_xobject_text_inner(
                                         _ => text,
                                     };
                                     current_text.push_str(&text);
+                                    let glyph_origin = multiply_matrices(
+                                        &rise_adjusted(&text_matrix, text_rise),
+                                        &ctm,
+                                    );
+                                    if let (true, Some(raw), Some(pen)) = (
+                                        measure_glyphs,
+                                        get_operand_bytes(element),
+                                        font_info.and_then(|font| {
+                                            GlyphPen::new(
+                                                font,
+                                                current_font_size,
+                                                char_spacing,
+                                                word_spacing,
+                                                &glyph_origin,
+                                                horizontal_scale,
+                                            )
+                                        }),
+                                    ) {
+                                        // Decoded code by code on a copy of the CMap decisions, so
+                                        // the text extracted is what it would be without the marks.
+                                        let mut probe = cmap_decisions.clone();
+                                        let mut decode = |code: &Object| {
+                                            extract_text_from_operand(
+                                                code,
+                                                &current_font,
+                                                font_base_names
+                                                    .get(&current_font)
+                                                    .map(|s| s.as_str()),
+                                                font_cmaps,
+                                                &font_tounicode_refs,
+                                                &inline_cmaps,
+                                                &font_encodings,
+                                                &encoding_cache,
+                                                &mut probe,
+                                                &font_widths,
+                                                &font_kinds,
+                                            )
+                                        };
+                                        pen.measure(
+                                            raw,
+                                            element_start_width_ts,
+                                            Some(&mut decode),
+                                            &mut current_glyphs,
+                                        );
+                                    }
                                     current_symbol_rewrite |= legacy_symbol_rewrite;
                                 }
                             }
@@ -1389,6 +1490,7 @@ fn extract_form_xobject_text_inner(
                                 total_width_ts,
                                 current_estimate_ts,
                                 current_symbol_rewrite,
+                                current_glyphs,
                             ));
                         } else if !hidden && sub_items.is_empty() && !current_text.is_empty() {
                             // A whitespace-only array is a space run like a
@@ -1438,8 +1540,14 @@ fn extract_form_xobject_text_inner(
                             // per-sub-run geometry (mirrored matrices) still
                             // votes per sub-run, symmetric with candidates.
                             let mut op_backtrack_voted = false;
-                            for (text, start_w, end_w, estimate_ts, legacy_symbol_rewrite) in
-                                &sub_items
+                            for (
+                                text,
+                                start_w,
+                                end_w,
+                                estimate_ts,
+                                legacy_symbol_rewrite,
+                                glyphs,
+                            ) in &sub_items
                             {
                                 let offset_tm =
                                     advanced_tm(&text_matrix, *start_w, horizontal_scale);
@@ -1503,6 +1611,9 @@ fn extract_form_xobject_text_inner(
                                 }
                                 let painted_bold = paintable_fonts.contains(&current_font)
                                     && text_paint.adds_bold(text, rendered_size, base_font, &ctm);
+                                if !glyphs.is_empty() {
+                                    item_glyphs.insert(items.len(), glyphs.clone());
+                                }
                                 let paint = text_paint.run_paint();
                                 items.push(TextItem {
                                     text: expand_ligatures(text),
@@ -1734,6 +1845,7 @@ mod tests {
             &mut FontStyleCache::new(),
             budget,
             &mut PaintLog::detached(),
+            false,
         )
         .items
     }
