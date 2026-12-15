@@ -24,8 +24,10 @@ use super::{ImagePoint, ImageQuad, OcrSpan, RenderedPage};
 /// estimated from its share of the span's characters along the polygon's
 /// top and bottom edges (from the first point to the second, and from the
 /// fourth to the third; reversed for right-to-left text), then mapped to the
-/// page's user space through the render's transform. A kept part of a span
-/// keeps its text exactly as recognized, its polygon cut the same way.
+/// page's user space through the render's transform. A span read from a
+/// region standing on its end is cut down its long edges instead (see
+/// [`reading_quad`]). A kept part of a span keeps its text exactly as
+/// recognized, its polygon cut the same way.
 pub(crate) fn drop_covered_words(
     spans: &mut Vec<OcrSpan>,
     covers: &PageCovers,
@@ -40,6 +42,7 @@ pub(crate) fn drop_covered_words(
             kept.push(span);
             continue;
         }
+        let (quad, sideways) = reading_quad(&span);
         let total = span.text.chars().count() as f32;
         let rtl = is_rtl_text(std::iter::once(span.text.as_str()));
         let share = |start: usize, end: usize| {
@@ -54,7 +57,7 @@ pub(crate) fn drop_covered_words(
             .iter()
             .map(|word| {
                 let (a, b) = share(word.chars.0, word.chars.1);
-                covers.covers_ocr_word(page_box(&cut(&span.polygon, a, b), rendered))
+                covers.covers_ocr_word(page_box(&cut(&quad, a, b), rendered))
             })
             .collect();
         if !covered.contains(&true) {
@@ -79,9 +82,18 @@ pub(crate) fn drop_covered_words(
             }
             in_stretch = false;
             let (a, b) = share(words[first].chars.0, words[last].chars.1);
+            let part = cut(&quad, a, b);
+            let polygon = if sideways {
+                // Back from reading order to top left, top right, bottom
+                // right, bottom left.
+                let [tr, br, bl, tl] = part.points;
+                ImageQuad::new([tl, tr, br, bl])
+            } else {
+                part
+            };
             kept.push(OcrSpan {
                 text: span.text[words[first].bytes.0..words[last].bytes.1].to_string(),
-                polygon: cut(&span.polygon, a, b),
+                polygon,
                 confidence: span.confidence,
                 orientation_degrees: span.orientation_degrees,
             });
@@ -109,6 +121,43 @@ pub(crate) fn drop_covered_items(items: &mut Vec<TextItem>, covers: &PageCovers)
         !covered
     });
     stretches
+}
+
+/// `span`'s polygon with its points in reading order, the edge from the
+/// first to the second running along the text's upper side, and whether
+/// the span stands on its end.
+///
+/// oar-ocr reads a region whose crop is at least 1.5 times as tall as it is
+/// wide turned a quarter turn anticlockwise (`rotate270` in its
+/// `get_rotate_crop_image`), so its text runs down the region from the top,
+/// the upper side of its letters on the right. The region's corners are
+/// ordered as oar-ocr orders them for that crop. A span of a page read
+/// turned upright (`orientation_degrees` set) keeps its points as they
+/// are: they come from the turned page, where its lines lay level.
+fn reading_quad(span: &OcrSpan) -> (ImageQuad, bool) {
+    if span.orientation_degrees.is_some() {
+        return (span.polygon, false);
+    }
+    let mut sorted = span.polygon.points;
+    sorted.sort_by(|a, b| a.x.partial_cmp(&b.x).unwrap_or(std::cmp::Ordering::Equal));
+    let (tl, bl) = if sorted[1].y < sorted[0].y {
+        (sorted[1], sorted[0])
+    } else {
+        (sorted[0], sorted[1])
+    };
+    let (tr, br) = if sorted[3].y < sorted[2].y {
+        (sorted[3], sorted[2])
+    } else {
+        (sorted[2], sorted[3])
+    };
+    let distance = |p: ImagePoint, q: ImagePoint| (p.x - q.x).hypot(p.y - q.y);
+    let width = distance(tl, tr).max(distance(br, bl));
+    let height = distance(tl, bl).max(distance(tr, br));
+    if height >= width * 1.5 {
+        (ImageQuad::new([tr, br, bl, tl]), true)
+    } else {
+        (span.polygon, false)
+    }
 }
 
 /// One whitespace-separated word: its byte range and its character range
@@ -305,6 +354,40 @@ mod tests {
         assert_eq!(texts(&spans), ["הוזח"]);
         let [left, right, ..] = spans[0].polygon.points;
         assert!((left.x - 10.0).abs() < 1e-3 && (right.x - 50.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_span_standing_on_its_end_is_cut_down_its_length() {
+        // "aaa bbb ccc" read down pixels 100..400 of a region 20 px wide:
+        // "bbb" is characters 4..7, pixels 209..291, points 218..382 up.
+        let covers = PageCovers::for_test(&[([190.0, 200.0, 250.0, 400.0], None)]);
+        let tall = |text: &str| OcrSpan {
+            text: text.to_string(),
+            polygon: ImageQuad::new([
+                ImagePoint::new(100.0, 100.0),
+                ImagePoint::new(120.0, 100.0),
+                ImagePoint::new(120.0, 400.0),
+                ImagePoint::new(100.0, 400.0),
+            ]),
+            confidence: 0.9,
+            orientation_degrees: None,
+        };
+        let mut spans = vec![tall("aaa bbb ccc")];
+        assert_eq!(drop_covered_words(&mut spans, &covers, &rendered()), 1);
+        assert_eq!(texts(&spans), ["aaa", "ccc"]);
+        let [tl, tr, br, bl] = spans[0].polygon.points;
+        assert_eq!(
+            (tl, tr),
+            (ImagePoint::new(100.0, 100.0), ImagePoint::new(120.0, 100.0))
+        );
+        assert!((br.y - 100.0 - 300.0 * 3.0 / 11.0).abs() < 1e-3 && br.x == 120.0);
+        assert!((bl.y - br.y).abs() < 1e-3 && bl.x == 100.0);
+        // Read from a page turned upright, the same points are a level line.
+        let mut spans = vec![OcrSpan {
+            orientation_degrees: Some(90.0),
+            ..tall("aaa bbb ccc")
+        }];
+        assert_eq!(drop_covered_words(&mut spans, &covers, &rendered()), 0);
     }
 
     #[test]
