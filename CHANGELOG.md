@@ -84,14 +84,16 @@ version and date. Earlier releases are described in their
 - The OCR pipeline leaves out the words OCR reads, and the native words
   PDFium recovers, under the same covering marks, and counts them in
   `hidden_text_by_page` (the larger of its count and native extraction's,
-  page by page). The OCR render leaves highlights out and now hides an
-  unapplied `/Redact` too, appearance and all, so OCR used to read these
-  words back; a recognised word is covered when one box holds half its
-  box (a line read standing on its end is placed down its length), and a
-  highlight hides it within contrast 3 of the ink the render shows under
-  it. A recovered word is split around the characters under a mark, and
-  what OCR reads in a covered form field's widget leaves too
-  (lawkitt/mdoc#1563).
+  page by page). The OCR render leaves highlights out, so OCR used to
+  read these words back, and the pipeline's own render now hides an
+  unapplied `/Redact` too, appearance and all (`PdfiumRenderer` and
+  `run_ocr_pages` still draw it over what it covers). A recognised word is
+  covered when one box holds half its box (a line read standing on its end
+  is placed down its length, on a turned page too), and a highlight hides
+  it within contrast 3 of the ink the render shows under it. A recovered
+  word is split around the characters under a mark, at the edges PDFium
+  measured, and what OCR reads in a covered form widget leaves too,
+  whatever field holds its value (lawkitt/mdoc#1563).
 - Per-page Markdown extraction and the OCR pipeline report the annotations
   that carry text (`annotations`, a list of `PdfAnnotation`): sticky notes,
   FreeText boxes and text markup with a comment, each with its page, kind,
