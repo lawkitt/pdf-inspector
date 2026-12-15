@@ -334,6 +334,28 @@ fn page_content_stream_past_budget_marks_scan_incomplete() {
     }
 }
 
+/// A page whose only content stream is past the budget counts as painting:
+/// nothing of it was read, so the page extracts empty, and it must still go
+/// to OCR rather than be taken for a blank page.
+#[test]
+fn page_content_past_budget_still_paints_the_page() {
+    let content = "BT /F1 12 Tf (visible text the budget leaves unread) Tj ET";
+    let (mut doc, page_id, _) = synthetic_page(true, false, &[]);
+    let stream = doc.add_object(Object::Stream(lopdf::Stream::new(
+        lopdf::dictionary! {},
+        content.as_bytes().to_vec(),
+    )));
+    doc.get_dictionary_mut(page_id)
+        .unwrap()
+        .set("Contents", Object::Reference(stream));
+
+    let _budget = PageBytesBudget::set(content.len() - 1);
+    let analysis = analyze_page_content(&doc, page_id);
+    assert!(analysis.content_decode_truncated);
+    assert_eq!(analysis.text_operator_count, 0);
+    assert!(analysis.paints_page);
+}
+
 /// Page content streams, invoked Form XObjects, and bound Form XObjects
 /// share one per-page decompression budget: bytes consumed by earlier
 /// streams leave only the remainder for later bound forms, and refusal is

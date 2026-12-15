@@ -919,12 +919,15 @@ fn analyze_page_content(doc: &Document, page_id: ObjectId) -> PageAnalysis {
     counts.add(page_counts);
     // A form the page runs counts as painting whatever it holds, so a page
     // whose only content is a form still goes to OCR when it extracts empty.
+    // So does a page whose content is past the decompression budget: what
+    // it paints went unread, and the extractor reads none of it either.
     let paints_page = executed.text_ops > 0
         || executed.draws_image
         || page_counts.path_ops > 0
         || page_counts.shading_ops > 0
         || executed.form_bytes > 0
-        || executed.form_bytes_exceeded;
+        || executed.form_bytes_exceeded
+        || executed.page_bytes_exceeded;
 
     // Resolve font names against the page's resource dictionaries,
     // respecting PDF resource inheritance shadowing: the most-specific

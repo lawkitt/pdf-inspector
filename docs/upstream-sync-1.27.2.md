@@ -63,8 +63,15 @@ handling. Reviewed range: `c09c4f7..fb599f2` (the previous sync merged
 - No textual conflict, but needed: `math_glyphs.rs` calls the fork's
   three-argument `get_form_fonts` and `get_form_xobjects` with empty parent
   maps. The fork's helpers fall back to the parent's resources when a form
-  has none; `math_glyphs` merges the parent's itself, so empty maps keep
-  upstream's behaviour.
+  has none; empty maps keep upstream's behaviour, in which `math_glyphs`
+  merges the parent's fonts itself and a form without `/Resources` sees no
+  XObjects (so a nested form it invokes is not read; upstream's behaviour,
+  outside mdoc's use).
+- Found in review: a page whose content is past the shared decompression
+  budget now counts as painting (`PageAnalysis::paints_page`), so it goes
+  to OCR instead of being taken for a blank page. The fork's blank-page
+  test (`paints_page`) and upstream's budget (`page_bytes_exceeded`) met
+  only in this merge.
 
 ## Verification on Windows 11 (x86_64), 2026-12-15
 
