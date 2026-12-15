@@ -473,11 +473,35 @@ impl PageCovers {
         if turn > UPRIGHT_SLACK && turn < 360.0 - UPRIGHT_SLACK {
             return None;
         }
+        let chars: Vec<char> = item.text.chars().collect();
+        if one_word {
+            if let Some(glyphs) = glyphs.filter(|glyphs| !glyphs.is_empty()) {
+                // Replacement text says nothing of which glyph each
+                // character stands for: a mark over one of the span's
+                // glyphs, where it lies and in its own paint, takes it all.
+                let covered = glyphs.iter().any(|glyph| {
+                    self.covers.iter().any(|cover| {
+                        hides_glyph(cover.hides, glyph, item)
+                            && holds(
+                                cover.area,
+                                [glyph.left, glyph.bottom, glyph.right, glyph.top],
+                            )
+                    })
+                });
+                return Some(vec![Word {
+                    start: 0,
+                    end: chars.len(),
+                    covered,
+                }]);
+            }
+        }
         let bottom = item.y - 0.25 * item.height;
         let top = item.y + item.height;
-        let chars: Vec<char> = item.text.chars().collect();
         let painted = chars.iter().filter(|c| !c.is_whitespace()).count() as f32;
-        if item.width < MIN_EM_PER_CHAR * item.height * painted {
+        // A run too narrow for its characters was not measured; one whose
+        // glyphs were is judged by them, however far its pen moved back.
+        let measured = matches!(places, Places::Glyphs(_));
+        if !measured && item.width < MIN_EM_PER_CHAR * item.height * painted {
             let reach = UNMEASURED_REACH * item.height * chars.len() as f32;
             let reach_box = [
                 item.x - reach,
@@ -514,38 +538,20 @@ impl PageCovers {
         if hiding.is_empty() {
             return None;
         }
-        // Whether one mark holds half of the stretch `left..right` of the
-        // run; a stretch that paints no width, when one holds its place
-        // across half the run's height.
+        // Whether one mark holds the stretch `left..right` of the run.
         let covers_stretch = |left: f32, right: f32| {
-            if right > left {
-                let area = (right - left) * (top - bottom);
-                hiding.iter().any(|cover| {
-                    overlap(*cover, [left, bottom, right, top]) >= WORD_FRACTION * area
-                })
-            } else {
-                hiding.iter().any(|cover| {
-                    cover[0] <= left
-                        && left <= cover[2]
-                        && cover[3].min(top) - cover[1].max(bottom)
-                            >= WORD_FRACTION * (top - bottom)
-                })
-            }
+            hiding
+                .iter()
+                .any(|cover| holds(*cover, [left, bottom, right, top]))
         };
         if one_word {
-            // Replacement text says nothing of which glyph each character
-            // stands for: a mark over one of the span's glyphs takes it all.
-            let covered = match glyphs.filter(|glyphs| !glyphs.is_empty()) {
-                Some(glyphs) => glyphs
-                    .iter()
-                    .any(|glyph| covers_stretch(glyph.left, glyph.right)),
-                None => (0..chars.len())
-                    .filter(|&i| !chars[i].is_whitespace())
-                    .any(|i| {
-                        let (left, right) = span(item, chars.len(), i, i + 1, places);
-                        covers_stretch(left, right)
-                    }),
-            };
+            // Unmeasured: each character takes its share of the run.
+            let covered = (0..chars.len())
+                .filter(|&i| !chars[i].is_whitespace())
+                .any(|i| {
+                    let (left, right) = span(item, chars.len(), i, i + 1, places);
+                    covers_stretch(left, right)
+                });
             return Some(vec![Word {
                 start: 0,
                 end: chars.len(),
@@ -604,6 +610,20 @@ impl PageCovers {
             }
         }
         Some(pieces)
+    }
+}
+
+/// Whether `cover` holds half of `stretch` (`[left, bottom, right, top]`);
+/// a stretch that paints no width, when it holds its place across half its
+/// height.
+fn holds(cover: [f32; 4], stretch: [f32; 4]) -> bool {
+    let [left, bottom, right, top] = stretch;
+    if right > left {
+        overlap(cover, stretch) >= WORD_FRACTION * (right - left) * (top - bottom)
+    } else {
+        cover[0] <= left
+            && left <= cover[2]
+            && cover[3].min(top) - cover[1].max(bottom) >= WORD_FRACTION * (top - bottom)
     }
 }
 
@@ -768,13 +788,36 @@ fn overlap(a: [f32; 4], b: [f32; 4]) -> f32 {
 
 /// Whether a mark hiding as `hides` hides the colours `item` paints with.
 fn hides_ink(hides: Hides, item: &TextItem) -> bool {
+    hides_paint(hides, item.fill_color, item.stroke_color, item.render_mode)
+}
+
+/// [`hides_ink`] for one glyph of an ActualText span, in its own paint when
+/// recorded (a red label and black digits under one black highlight).
+fn hides_glyph(hides: Hides, glyph: &GlyphBox, item: &TextItem) -> bool {
+    match glyph.paint {
+        Some(paint) => hides_paint(
+            hides,
+            paint.fill_color,
+            paint.stroke_color,
+            Some(paint.render_mode),
+        ),
+        None => hides_ink(hides, item),
+    }
+}
+
+fn hides_paint(
+    hides: Hides,
+    fill: Option<[u8; 3]>,
+    stroke: Option<[u8; 3]>,
+    render_mode: Option<u8>,
+) -> bool {
     let Hides::LowContrast(mark) = hides else {
         return true;
     };
-    let fill = item.fill_color.unwrap_or(BLACK);
-    let stroke = item.stroke_color.unwrap_or(BLACK);
+    let fill = fill.unwrap_or(BLACK);
+    let stroke = stroke.unwrap_or(BLACK);
     let low = |ink: [u8; 3]| contrast(ink, mark) < COVER_CONTRAST;
-    match item.render_mode {
+    match render_mode {
         Some(1 | 5) => low(stroke),
         Some(2 | 6) => low(fill) && low(stroke),
         _ => low(fill),
@@ -928,6 +971,7 @@ pub(super) fn split_covered_words(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::extractor::text_paint::RunPaint;
     use lopdf::dictionary;
 
     fn run(text: &str, x: f32, width: f32) -> TextItem {
@@ -1222,11 +1266,7 @@ mod tests {
         // the last glyph alone takes the whole replacement.
         let replaced = run("Account:1234", 100.0, 120.0);
         let glyphs: Vec<GlyphBox> = (0..4)
-            .map(|i| GlyphBox {
-                text: String::new(),
-                left: 100.0 + 30.0 * i as f32,
-                right: 110.0 + 30.0 * i as f32,
-            })
+            .map(|i| glyph_at("", 100.0 + 30.0 * i as f32, 110.0 + 30.0 * i as f32))
             .collect();
         let last = covers(&[([189.0, 690.0, 211.0, 715.0], Hides::All)]);
         let words = last
@@ -1241,6 +1281,98 @@ mod tests {
         assert!(!words[0].covered);
     }
 
+    /// A glyph of the test line at 700, 10 points high, in the run's paint.
+    fn glyph_at(text: &str, left: f32, right: f32) -> GlyphBox {
+        GlyphBox {
+            text: text.into(),
+            left,
+            right,
+            bottom: 697.5,
+            top: 710.0,
+            paint: None,
+        }
+    }
+
+    #[test]
+    fn an_actual_text_glyph_is_judged_on_its_own_line_and_in_its_own_paint() {
+        let even = Places::Even { reads_back: false };
+        let black = RunPaint {
+            fill_color: Some([0, 0, 0]),
+            stroke_color: None,
+            render_mode: 0,
+        };
+        // `Account:` in red on the first line, `1234` in black on the next
+        // one down: the item has the first show's place and paint.
+        let mut replaced = run("Account:1234", 100.0, 40.0);
+        replaced.fill_color = Some([220, 0, 0]);
+        let mut glyphs = vec![glyph_at("", 100.0, 140.0)];
+        glyphs.push(GlyphBox {
+            text: String::new(),
+            left: 100.0,
+            right: 122.0,
+            bottom: 667.5,
+            top: 680.0,
+            paint: Some(black),
+        });
+        // A black highlight tight over the digits' line takes it all.
+        let digits = covers(&[([99.0, 667.0, 123.0, 681.0], Hides::LowContrast([0, 0, 0]))]);
+        let words = digits
+            .covered_words(&replaced, true, even, Some(&glyphs))
+            .expect("judged");
+        assert!(words[0].covered);
+        // The same highlight over the red label hides nothing.
+        let label = covers(&[([99.0, 697.0, 141.0, 711.0], Hides::LowContrast([0, 0, 0]))]);
+        assert!(label
+            .covered_words(&replaced, true, even, Some(&glyphs))
+            .is_none_or(|words| !words[0].covered));
+    }
+
+    #[test]
+    fn a_run_whose_pen_moved_back_is_judged_by_its_glyphs() {
+        // `[(WWWWWWWW1234) 9776] TJ`: the run's advance comes out near zero,
+        // but its glyphs were measured where they paint.
+        let mut glyphs = Vec::new();
+        let mut pen = 100.0;
+        for c in "WWWWWWWW1234".chars() {
+            let width = if c == 'W' { 9.44 } else { 5.56 };
+            glyphs.push(glyph_at(&c.to_string(), pen, pen + width));
+            pen += width;
+        }
+        let item = run("WWWWWWWW1234", 100.0, 0.24);
+        let digits = covers(&[([175.0, 698.0, 198.0, 708.0], Hides::All)]);
+        assert_eq!(
+            split_measured(&digits, item, glyphs),
+            [("WWWWWWWW".to_string(), false), ("1234".to_string(), true)]
+        );
+    }
+
+    /// The pieces `covers` splits `item` into, with its glyphs measured.
+    fn split_measured(
+        covers: &PageCovers,
+        item: TextItem,
+        glyphs: Vec<GlyphBox>,
+    ) -> Vec<(String, bool)> {
+        let mut items = vec![item];
+        let mut clips = vec![None];
+        let mut replaced = vec![false];
+        let mut coverage: ItemCoverage = vec![Vec::new()];
+        let mut runs = vec![ShownRun::default()];
+        let covered = split_covered_words(
+            covers,
+            &mut items,
+            &mut clips,
+            &mut replaced,
+            &mut coverage,
+            &mut runs,
+            &ItemGlyphs::from([(0, glyphs)]),
+        );
+        items
+            .into_iter()
+            .map(|item| item.text)
+            .zip(covered)
+            .collect()
+    }
+
     /// `WWWWWWWW 1234 iiiiiiiiiiii` in Helvetica at 10 points, from 100:
     /// its glyph boxes and the item it makes.
     fn proportional_run() -> (TextItem, Vec<GlyphBox>) {
@@ -1253,11 +1385,7 @@ mod tests {
                 ' ' => 2.78,
                 _ => 5.56,
             };
-            glyphs.push(GlyphBox {
-                text: c.to_string(),
-                left: pen,
-                right: pen + width,
-            });
+            glyphs.push(glyph_at(&c.to_string(), pen, pen + width));
             pen += width;
         }
         (

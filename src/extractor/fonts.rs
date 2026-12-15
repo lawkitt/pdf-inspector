@@ -828,7 +828,9 @@ fn assign_cid_width_range(
 /// Returns width in text space units (font_units * units_scale * font_size).
 ///
 /// `char_spacing` (Tc) is added per character and `word_spacing` (Tw) is added
-/// per space character (byte 0x20), both in unscaled text-space units.
+/// per space character, both in unscaled text-space units. Word spacing
+/// applies to the single-byte code 32 only, never to a two-byte code
+/// (ISO 32000-1, 9.3.3).
 /// Per the PDF spec: tx = (w0 × Tfs + Tc + Tw_if_space) per glyph.
 pub(crate) fn compute_string_width_ts(
     bytes: &[u8],
@@ -851,10 +853,6 @@ pub(crate) fn compute_string_width_ts(
                 .copied()
                 .unwrap_or(font_info.default_width);
             total += w as f32;
-            // CID 32 = space in most CID fonts
-            if cid == 32 {
-                num_spaces += 1;
-            }
             count += 1;
             j += 2;
         }
@@ -5302,13 +5300,14 @@ mod tests {
 
     #[test]
     fn compute_string_width_ts_cid_font() {
-        // CID font: 2-byte codes, space is CID 32
+        // CID font: 2-byte codes; word spacing never applies to them, not
+        // even to code 0x0020.
         let fi = make_font_info(&[(65, 500), (32, 250)], 600, true);
         // "A " in CID: [0,65, 0,32]
         let bytes = &[0u8, 65, 0, 32];
         let w = compute_string_width_ts(bytes, &fi, 12.0, 0.2, 0.3);
-        // glyph: (500+250)*0.001*12 = 9.0, Tc: 2*0.2 = 0.4, Tw: 1*0.3 = 0.3
-        assert!((w - 9.7).abs() < 0.01);
+        // glyph: (500+250)*0.001*12 = 9.0, Tc: 2*0.2 = 0.4, no Tw
+        assert!((w - 9.4).abs() < 0.01);
     }
 
     #[test]
