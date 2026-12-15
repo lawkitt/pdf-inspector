@@ -70,8 +70,9 @@ version and date. Earlier releases are described in their
 - Words an annotation covers are hidden text too, left out of the Markdown
   and counted in `hidden_text_by_page`: under an unapplied `/Redact`
   (whatever its flags; its quads, else its rectangle), an opaque, drawn,
-  filled `/Square` of any colour (its rectangle less `/RD`), or a drawn,
-  opaque `/Highlight` within WCAG contrast 3 of the text's colours. A word
+  filled `/Square` of any colour (its rectangle less its `/RD` margins,
+  read as left, top, right, bottom), or a drawn, opaque `/Highlight`
+  within WCAG contrast 3 of the text's colours. A word
   is covered when one box of a mark holds at least half of it; the rest of
   its run stays. Only upright runs are judged, and `include_invisible` does
   not bring covered words back. A form field's value under such a mark is

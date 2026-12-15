@@ -544,9 +544,10 @@ fn colour(doc: &Document, dict: &Dictionary, key: &[u8]) -> Option<[u8; 3]> {
     Some(rgb.map(|v| (v * 255.0).round() as u8))
 }
 
-/// A square's `/Rect` less its `/RD` margins (left, bottom, right, top),
-/// when they are four non-negative numbers that leave an area; the `/Rect`
-/// otherwise.
+/// A square's `/Rect` less its `/RD` margins, when they are four
+/// non-negative numbers that leave an area; the `/Rect` otherwise. The
+/// margins are the left, top, right and bottom differences, in that order
+/// (ISO 32000-1, Table 180).
 fn inset(doc: &Document, dict: &Dictionary, r: [f32; 4]) -> Option<[f32; 4]> {
     let margins = dict
         .get(b"RD")
@@ -558,7 +559,7 @@ fn inset(doc: &Document, dict: &Dictionary, r: [f32; 4]) -> Option<[f32; 4]> {
                 .collect::<Option<Vec<f32>>>()
         });
     match margins.as_deref() {
-        Some(&[l, b, rt, t]) if [l, b, rt, t].iter().all(|m| *m >= 0.0) => {
+        Some(&[l, t, rt, b]) if [l, t, rt, b].iter().all(|m| *m >= 0.0) => {
             let inner = [r[0] + l, r[1] + b, r[2] - rt, r[3] - t];
             Some(if inner[0] < inner[2] && inner[1] < inner[3] {
                 inner
@@ -1000,6 +1001,26 @@ mod tests {
                     hides: Hides::LowContrast([0, 0, 0])
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn a_square_s_margins_are_left_top_right_bottom() {
+        let (doc, page) = page_with(|doc| {
+            let square = doc.add_object(dictionary! {
+                "Type" => "Annot", "Subtype" => "Square",
+                "Rect" => nums(&[100.0, 100.0, 200.0, 200.0]),
+                "RD" => nums(&[1.0, 2.0, 3.0, 40.0]),
+                "IC" => nums(&[0.0]),
+            });
+            Object::Array(vec![Object::Reference(square)])
+        });
+        assert_eq!(
+            read(&doc, page),
+            [Cover {
+                area: [101.0, 140.0, 197.0, 198.0],
+                hides: Hides::All
+            }]
         );
     }
 
