@@ -399,7 +399,7 @@ fn frame_rect(raw: [f32; 4], page_box: PageBox) -> AnnotationRect {
     }
 }
 
-fn name<'a>(doc: &'a Document, dict: &'a Dictionary, key: &[u8]) -> Option<&'a [u8]> {
+pub(super) fn name<'a>(doc: &'a Document, dict: &'a Dictionary, key: &[u8]) -> Option<&'a [u8]> {
     let object = dict.get(key).ok()?;
     let (_, object) = doc.dereference(object).ok()?;
     object.as_name().ok()
@@ -417,7 +417,7 @@ fn name_or_text(doc: &Document, dict: &Dictionary, key: &[u8]) -> Option<String>
     }
 }
 
-fn number(doc: &Document, object: &Object) -> Option<f32> {
+pub(super) fn number(doc: &Document, object: &Object) -> Option<f32> {
     let (_, object) = doc.dereference(object).ok()?;
     let value = match object {
         Object::Integer(i) => *i as f32,
@@ -498,7 +498,7 @@ fn truncate_chars(text: &str, max: usize) -> String {
 
 /// `/Rect` as `[x0, y0, x1, y1]` with `x0 <= x1`, `y0 <= y1`; `None` when it
 /// is not four finite numbers.
-fn rect(doc: &Document, dict: &Dictionary) -> Option<[f32; 4]> {
+pub(super) fn rect(doc: &Document, dict: &Dictionary) -> Option<[f32; 4]> {
     let array = resolve_array(doc, dict.get(b"Rect").ok()?)?;
     if array.len() != 4 {
         return None;
@@ -514,7 +514,7 @@ fn rect(doc: &Document, dict: &Dictionary) -> Option<[f32; 4]> {
 /// `/QuadPoints` as the box around each quad's four points; a quad with a
 /// value that is not a finite number is left out, as is an incomplete
 /// trailing one.
-fn quads(doc: &Document, dict: &Dictionary) -> Vec<[f32; 4]> {
+pub(super) fn quads(doc: &Document, dict: &Dictionary) -> Vec<[f32; 4]> {
     let Some(array) = dict
         .get(b"QuadPoints")
         .ok()

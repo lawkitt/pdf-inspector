@@ -1069,6 +1069,12 @@ impl<'a> PaintLog<'a> {
         }
     }
 
+    /// The optional content the document's default configuration turns
+    /// off.
+    pub(super) fn layers(&self) -> &OffLayers {
+        &self.layers
+    }
+
     /// Something other than a text run shown now (a form's text, an
     /// ActualText replacement, an image placeholder): never judged by
     /// colour, still covered by what comes later, and off in optional
@@ -1196,29 +1202,38 @@ pub(crate) struct HiddenText {
 /// at all. With `off_only`, only runs in off optional content are hidden:
 /// a walk that keeps invisible text to read a scan's text layer keeps the
 /// runs judged by colour, but no layer turned off is a scan's text layer.
+/// A run `covered` marks (an annotation covers it, see
+/// `annotation_covers`) is hidden either way: no scan's text layer is read
+/// through a redaction.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn drop_hidden_runs(
     items: &mut Vec<TextItem>,
     clips: &mut Vec<Option<super::clip_boundaries::ClipRect>>,
     replaced_text: &mut Vec<bool>,
     coverage: &mut crate::types::ItemCoverage,
     runs: &[ShownRun],
+    covered: &[bool],
     log: &PaintLog<'_>,
     off_only: bool,
 ) -> HiddenText {
     debug_assert_eq!(items.len(), runs.len());
+    debug_assert_eq!(items.len(), covered.len());
     let mut hidden = HiddenText::default();
     let mut open = false;
     let keep: Vec<bool> = items
         .iter()
         .zip(runs)
         .zip(clips.iter())
-        .map(|((item, run), clip)| {
+        .zip(covered.iter().chain(std::iter::repeat(&false)))
+        .map(|(((item, run), clip), &covered)| {
             // A run its clip leaves out is not on the page: it is dropped
             // later and splits nothing.
             if super::clip_boundaries::excluded_by_clip(item, *clip) {
                 return true;
             }
-            let hides = if off_only {
+            let hides = if covered {
+                true
+            } else if off_only {
                 run.off && matches!(item.item_type, ItemType::Text) && !item.text.trim().is_empty()
             } else {
                 log.hides(item, run)

@@ -239,6 +239,12 @@ pub struct PageRepeatedLines {
 /// marked content, form XObjects and `/OCMD` membership dictionaries. So
 /// are annotations that carry text and form field values whose `/OC` is
 /// off, which leave the annotation list and the text: one stretch each.
+///
+/// So are the words an annotation covers: an unapplied `/Redact` whatever
+/// its flags, an opaque filled `/Square` whatever its colour, and a
+/// `/Highlight` too dark to read the text through. A word is covered when
+/// one of the mark's boxes holds at least half of it; a run partly covered
+/// loses only the covered words.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PageHiddenText {
     /// 1-indexed page number.
