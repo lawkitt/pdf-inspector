@@ -430,7 +430,7 @@ pub fn process_pdf_with_ocr_mem(
 
             for mut page in recovered {
                 if let Some(covers) = annotation_covers.get(&page.page) {
-                    let removed = drop_covered_items(&mut page.items, covers);
+                    let removed = drop_covered_items(&mut page.items, &mut page.char_spans, covers);
                     count_covered(&mut covered_stretches, page.page, removed);
                 }
                 let Some(markdown) =
@@ -1795,6 +1795,7 @@ mod tests {
             page: 1,
             page_width: 600.0,
             page_height: 800.0,
+            char_spans: Vec::new(),
             items: (0..8)
                 .map(|index| recovery_item("HEADER", index as f32 * 60.0, 740.0, 50.0, 12.0))
                 .collect(),
@@ -1805,6 +1806,7 @@ mod tests {
             page: 1,
             page_width: 600.0,
             page_height: 800.0,
+            char_spans: Vec::new(),
             items: vec![
                 recovery_item("Top one", 40.0, 700.0, 180.0, 12.0),
                 recovery_item("Top two", 260.0, 680.0, 180.0, 12.0),

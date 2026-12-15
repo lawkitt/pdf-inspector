@@ -116,26 +116,44 @@ pub(crate) fn drop_covered_words(
 /// An item is cut at whitespace only, so two runs shown with nothing
 /// between them (`(Account:) Tj (1234) Tj`) come as one, where native
 /// extraction judges each run's words alone. An item a mark covers as a
-/// word leaves whole; otherwise each character whose share of the item's
-/// box (placed from the right for right-to-left text) a mark covers as a
-/// word leaves, and the item is split around it. This is stricter than
+/// word leaves whole; otherwise each character whose box a mark covers as
+/// a word leaves, and the item is split around it. `char_spans`, when it
+/// has an entry per item, gives each character's left and right edges as
+/// PDFium measured them, and is kept in step with `items`; for an item it
+/// does not measure, each character takes an equal share of the item's box
+/// (placed from the right for right-to-left text). This is stricter than
 /// native extraction for a word partly under a mark, and only ever drops
 /// characters under one.
-pub(crate) fn drop_covered_items(items: &mut Vec<TextItem>, covers: &PageCovers) -> u32 {
+pub(crate) fn drop_covered_items(
+    items: &mut Vec<TextItem>,
+    char_spans: &mut Vec<Vec<[f32; 2]>>,
+    covers: &PageCovers,
+) -> u32 {
+    let measured_items = char_spans.len() == items.len();
+    let mut spans_of = std::mem::take(char_spans).into_iter();
     let mut stretches = 0u32;
     let mut in_stretch = false;
     let mut kept = Vec::with_capacity(items.len());
+    let mut kept_spans = Vec::with_capacity(items.len());
     for item in items.drain(..) {
+        let spans = spans_of.next().unwrap_or_default();
         let chars: Vec<char> = item.text.chars().collect();
         let whole = [item.x, item.y, item.x + item.width, item.y + item.height];
+        let measured = !chars.is_empty() && spans.len() == chars.len();
         let n = chars.len() as f32;
         let rtl = is_rtl_text(std::iter::once(item.text.as_str()));
-        let share = |start: usize, end: usize| {
-            let (a, b) = (start as f32 / n, end as f32 / n);
-            if rtl {
-                (1.0 - b, 1.0 - a)
+        // The left and right edges of characters `start..end`.
+        let extent = |start: usize, end: usize| -> (f32, f32) {
+            if measured {
+                spans[start..end]
+                    .iter()
+                    .fold((f32::INFINITY, f32::NEG_INFINITY), |(left, right), span| {
+                        (left.min(span[0]), right.max(span[1]))
+                    })
             } else {
-                (a, b)
+                let (a, b) = (start as f32 / n, end as f32 / n);
+                let (a, b) = if rtl { (1.0 - b, 1.0 - a) } else { (a, b) };
+                (item.x + item.width * a, item.x + item.width * b)
             }
         };
         let covered: Vec<bool> = if chars.is_empty() || covers.covers_ocr_word(whole) {
@@ -143,19 +161,15 @@ pub(crate) fn drop_covered_items(items: &mut Vec<TextItem>, covers: &PageCovers)
         } else {
             (0..chars.len())
                 .map(|i| {
-                    let (a, b) = share(i, i + 1);
-                    covers.covers_ocr_word([
-                        item.x + item.width * a,
-                        item.y,
-                        item.x + item.width * b,
-                        item.y + item.height,
-                    ])
+                    let (left, right) = extent(i, i + 1);
+                    covers.covers_ocr_word([left, item.y, right, item.y + item.height])
                 })
                 .collect()
         };
         if !covered.contains(&true) {
             in_stretch = false;
             kept.push(item);
+            kept_spans.push(spans);
             continue;
         }
         let mut index = 0;
@@ -173,16 +187,24 @@ pub(crate) fn drop_covered_items(items: &mut Vec<TextItem>, covers: &PageCovers)
                 continue;
             }
             in_stretch = false;
-            let (a, b) = share(first, index);
+            let (left, right) = extent(first, index);
             kept.push(TextItem {
                 text: chars[first..index].iter().collect(),
-                x: item.x + item.width * a,
-                width: item.width * (b - a),
+                x: left,
+                width: right - left,
                 ..item.clone()
+            });
+            kept_spans.push(if measured {
+                spans[first..index].to_vec()
+            } else {
+                Vec::new()
             });
         }
     }
     *items = kept;
+    if measured_items {
+        *char_spans = kept_spans;
+    }
     stretches
 }
 
@@ -709,7 +731,7 @@ mod tests {
             word("two", 140.0),
             word("tail", 200.0),
         ];
-        assert_eq!(drop_covered_items(&mut items, &covers), 1);
+        assert_eq!(drop_covered_items(&mut items, &mut Vec::new(), &covers), 1);
         let kept: Vec<_> = items.iter().map(|item| item.text.as_str()).collect();
         assert_eq!(kept, ["lead", "tail"]);
     }
@@ -720,7 +742,7 @@ mod tests {
         // points a character; the mark holds the number only.
         let covers = PageCovers::for_test(&[([178.0, 695.0, 222.0, 715.0], None)]);
         let mut items = vec![recovered("Account:1234", 100.0, 120.0)];
-        assert_eq!(drop_covered_items(&mut items, &covers), 1);
+        assert_eq!(drop_covered_items(&mut items, &mut Vec::new(), &covers), 1);
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].text, "Account:");
         assert_eq!((items[0].x.round(), items[0].width.round()), (100.0, 80.0));
@@ -728,7 +750,7 @@ mod tests {
         // A mark over the middle keeps both ends, each where it was.
         let covers = PageCovers::for_test(&[([138.0, 695.0, 182.0, 715.0], None)]);
         let mut items = vec![recovered("abcdefghijkl", 100.0, 120.0)];
-        assert_eq!(drop_covered_items(&mut items, &covers), 1);
+        assert_eq!(drop_covered_items(&mut items, &mut Vec::new(), &covers), 1);
         let kept: Vec<_> = items
             .iter()
             .map(|item| (item.text.as_str(), item.x.round(), item.width.round()))
@@ -739,10 +761,26 @@ mod tests {
         // characters are under a mark over the item's right end.
         let covers = PageCovers::for_test(&[([178.0, 695.0, 222.0, 715.0], None)]);
         let mut items = vec![recovered("אבגדהוזחטיכל", 100.0, 120.0)];
-        assert_eq!(drop_covered_items(&mut items, &covers), 1);
+        assert_eq!(drop_covered_items(&mut items, &mut Vec::new(), &covers), 1);
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].text, "הוזחטיכל");
         assert_eq!((items[0].x.round(), items[0].width.round()), (100.0, 80.0));
+    }
+
+    #[test]
+    fn a_recovered_item_is_split_at_the_characters_pdfium_measured() {
+        // Two wide capitals and two narrow letters; the mark holds the
+        // narrow ones only, which equal shares would place half outside it.
+        let covers = PageCovers::for_test(&[([79.0, 695.0, 101.0, 715.0], None)]);
+        let mut items = vec![recovered("WWii", 0.0, 100.0)];
+        let mut spans = vec![vec![[0.0, 40.0], [40.0, 80.0], [80.0, 90.0], [90.0, 100.0]]];
+        assert_eq!(drop_covered_items(&mut items, &mut spans, &covers), 1);
+        let kept: Vec<_> = items
+            .iter()
+            .map(|item| (item.text.as_str(), item.x, item.width))
+            .collect();
+        assert_eq!(kept, [("WW", 0.0, 80.0)]);
+        assert_eq!(spans, [vec![[0.0, 40.0], [40.0, 80.0]]]);
     }
 
     #[test]
