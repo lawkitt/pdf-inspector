@@ -253,23 +253,44 @@ impl PageCovers {
         })
     }
 
-    /// Adds as a mark the widget box of each of `fields` (form field values,
-    /// as for [`Self::covers_field`]) that a mark covers. Native extraction
-    /// leaves out such a field's whole value even where the mark misses its
-    /// ink; OCR reads the value from the rendered widget, and is to leave
-    /// out all it reads there too.
+    /// Adds as a mark the `/Rect` of each form widget among the page
+    /// `page_id`'s annotations that a mark covers by at least
+    /// [`WORD_FRACTION`] (a highlight when within [`COVER_CONTRAST`] of
+    /// black, as the value's colour is not read here). Native extraction
+    /// leaves out a covered field's whole value even where the mark misses
+    /// its ink ([`Self::covers_field`]); OCR reads the value from the
+    /// rendered widget, and is to leave out all it reads there too. The
+    /// widgets are read from the page itself, whatever field holds their
+    /// value.
     #[cfg(all(feature = "ocr", not(target_arch = "wasm32")))]
-    pub(crate) fn cover_fields<'a>(&mut self, fields: impl IntoIterator<Item = &'a TextItem>) {
-        let covered: Vec<Cover> = fields
-            .into_iter()
-            .filter(|field| self.covers_field(field))
-            .map(|field| Cover {
-                area: [
-                    field.x,
-                    field.y,
-                    field.x + field.width,
-                    field.y + field.height,
-                ],
+    pub(crate) fn cover_widgets(&mut self, doc: &Document, page_id: ObjectId) {
+        let Some(annots) = doc
+            .get_dictionary(page_id)
+            .ok()
+            .and_then(|page| page.get(b"Annots").ok())
+            .and_then(|annots| resolve_array(doc, annots))
+        else {
+            return;
+        };
+        let covered: Vec<Cover> = annots
+            .iter()
+            .take(MAX_ANNOTS_PER_PAGE)
+            .filter_map(|entry| entry_dict(doc, entry))
+            .filter(|dict| name(doc, dict, b"Subtype") == Some(b"Widget".as_slice()))
+            .filter_map(|dict| rect(doc, dict))
+            .filter(|&widget| {
+                let area = (widget[2] - widget[0]) * (widget[3] - widget[1]);
+                area > 0.0
+                    && self.covers.iter().any(|cover| {
+                        let hides = match cover.hides {
+                            Hides::All => true,
+                            Hides::LowContrast(mark) => contrast(BLACK, mark) < COVER_CONTRAST,
+                        };
+                        hides && overlap(cover.area, widget) >= WORD_FRACTION * area
+                    })
+            })
+            .map(|area| Cover {
+                area,
                 hides: Hides::All,
             })
             .collect();
@@ -856,6 +877,69 @@ mod tests {
         assert!(covers[&1].covers_ocr_word(ink));
         // The second field's value, under no mark, is not.
         assert!(!covers[&1].covers_ocr_word([74.0, 688.0, 135.0, 700.0]));
+    }
+
+    /// A widget whose value its parent field holds is covered as well, and
+    /// a widget of another page does not widen this page's marks.
+    #[test]
+    #[cfg(all(feature = "ocr", not(target_arch = "wasm32")))]
+    fn a_covered_kid_widget_is_covered_whatever_holds_its_value() {
+        let mut doc = Document::with_version("1.7");
+        let (parent, first, second) = (
+            doc.new_object_id(),
+            doc.new_object_id(),
+            doc.new_object_id(),
+        );
+        let widget = doc.add_object(dictionary! {
+            "Type" => "Annot", "Subtype" => "Widget", "Parent" => parent,
+            "Rect" => nums(&[100.0, 700.0, 300.0, 720.0]),
+        });
+        doc.objects.insert(
+            parent,
+            Object::Dictionary(dictionary! {
+                "FT" => "Tx", "T" => Object::string_literal("account"),
+                "V" => Object::string_literal("1234"), "Kids" => vec![widget.into()],
+            }),
+        );
+        // A field of page 2, in the same place as the redaction of page 1.
+        let other = doc.add_object(dictionary! {
+            "Type" => "Annot", "Subtype" => "Widget", "FT" => "Tx", "P" => second,
+            "T" => Object::string_literal("other"), "V" => Object::string_literal("5678"),
+            "Rect" => nums(&[100.0, 600.0, 300.0, 620.0]),
+        });
+        let redact = doc.add_object(dictionary! {
+            "Type" => "Annot", "Subtype" => "Redact",
+            "Rect" => nums(&[180.0, 595.0, 300.0, 725.0]),
+        });
+        let pages = doc.new_object_id();
+        for (id, annots) in [
+            (first, vec![widget.into(), redact.into()]),
+            (second, vec![other.into()]),
+        ] {
+            doc.objects.insert(
+                id,
+                Object::Dictionary(dictionary! {
+                    "Type" => "Page", "Parent" => pages, "Annots" => annots,
+                    "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+                }),
+            );
+        }
+        doc.objects.insert(
+            pages,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages", "Kids" => vec![first.into(), second.into()], "Count" => 2,
+            }),
+        );
+        let form = doc.add_object(dictionary! { "Fields" => vec![parent.into(), other.into()] });
+        let catalog = doc.add_object(dictionary! {
+            "Type" => "Catalog", "Pages" => pages, "AcroForm" => form,
+        });
+        doc.trailer.set("Root", catalog);
+        let covers = crate::extractor::annotation_covers_by_page(&doc, [(1, first)]);
+        // The value's ink at the widget's left, outside the redaction.
+        assert!(covers[&1].covers_ocr_word([105.0, 705.0, 140.0, 715.0]));
+        // Where page 2's widget lies, the redaction alone decides.
+        assert!(!covers[&1].covers_ocr_word([105.0, 605.0, 140.0, 615.0]));
     }
 
     fn split(covers: &PageCovers, items: Vec<TextItem>) -> (Vec<TextItem>, Vec<bool>) {
