@@ -464,7 +464,9 @@ fn extract_form_xobject_text_inner(
     let mut encoding_cache: HashMap<String, Encoding<'_>> = HashMap::new();
     for (font_name, font_dict) in &form_fonts {
         let name = String::from_utf8_lossy(font_name).to_string();
-        if let Ok(enc) = font_dict.get_font_encoding(doc) {
+        if let Ok(enc) =
+            font_dict.get_font_encoding_with_limit(doc, crate::MAX_STREAM_DECOMPRESSED_BYTES)
+        {
             encoding_cache.insert(name, enc);
         }
     }

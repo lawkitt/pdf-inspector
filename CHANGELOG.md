@@ -250,12 +250,19 @@ version and date. Earlier releases are described in their
   (firecrawl/pdf-inspector#688).
 - A tagged table whose body rows have fewer cells than its complete tagged
   header (a blank cell with no tag) keeps each cell in its column: the
-  shorter rows are matched to the header cells' positions, an explicit
-  blank tag holds its column, and text from two tagged cells is no longer
-  joined into one run before table detection. Before, the cells were
-  placed in order and the row padded at the end, so a balance could move
-  under Deposits. Per-page Markdown extraction reads the same tags
-  (firecrawl/pdf-inspector#679).
+  shorter rows are matched to the columns' positions (those of the complete
+  body rows, else of the header cells), an explicit blank tag holds its
+  column, and text from two tagged cells is no longer joined into one run
+  before table detection. Before, the cells were placed in order and the
+  row padded at the end, so a balance could move under Deposits. A row
+  whose missing cell would be its first keeps the old placement, as a row
+  starting blank reads as the previous row's continuation, and a tagged
+  table of more than 250,000 cells (rows times the widest row) is left to
+  the other table detectors. Per-page Markdown extraction reads the same
+  tags (firecrawl/pdf-inspector#679).
+- Font programs, ToUnicode and encoding CMaps and CIDToGIDMap streams are
+  decompressed within the same budget as page content, the ToUnicode CMap
+  read for a font's text encoding included (firecrawl/pdf-inspector#654).
 - Content in an optional-content layer that the document's default
   configuration turns off (`/OCProperties /D`: listed in `/OFF`, or not
   listed in `/ON` under `/BaseState /OFF`) is left out of the Markdown and
