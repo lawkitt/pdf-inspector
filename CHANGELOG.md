@@ -77,7 +77,14 @@ version and date. Earlier releases are described in their
   its run stays. A word that is not loses the characters one box holds at
   least half of, so a mark over the end of a token (`Account:1234`, the
   mark on `1234`) takes the digits and keeps `Account:`
-  (lawkitt/mdoc#1850). Only upright runs are judged, and `include_invisible` does
+  (lawkitt/mdoc#1850). Characters and words are placed by their glyphs'
+  own advances (the font's widths, `Tf` size, `Tc`, `Tw` and `Tz`), so a
+  mark tight over the digits of a proportional run
+  (`WWWWWWWW 1234 iiiiiiiiiiii`) takes the digits, not the letters an equal
+  share of the run's width would put there; a run whose font has no width
+  metrics keeps the equal share. An `/ActualText` replacement goes whole,
+  counted as hidden, once one box holds at least half of any of its
+  glyphs (lawkitt/mdoc#1863). Only upright runs are judged, and `include_invisible` does
   not bring covered words back. A form field's value under such a mark is
   left out the same way, and a page with more covering marks than are read
   is covered whole. Rules ported from PdfCraft's audit
