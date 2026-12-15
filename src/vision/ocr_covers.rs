@@ -189,12 +189,14 @@ pub(crate) fn drop_covered_items(items: &mut Vec<TextItem>, covers: &PageCovers)
 /// The most samples of a word's box [`ink_of`] reads.
 const MAX_INK_SAMPLES: usize = 4_096;
 
-/// The colour a word is printed in, read from the render under `quad`: the
-/// pixel whose brightness is furthest from the box's median, which is the
-/// paper's, as a word's strokes cover less of its box than the paper
-/// between them. Light print on a dark ground is read as well as dark on
-/// light. Black when the render has no pixels there (its bitmap released,
-/// or the box off the page).
+/// The colour a word is printed in, read from the render under `quad`. The
+/// box's median brightness is the paper's, as a word's strokes cover less
+/// of its box than the paper between them; the ink is the median, by how
+/// far each stands from the paper, of the pixels at least half as far from
+/// it as the furthest, so a speck or a rule of another colour in the box
+/// does not decide it. Light print on a dark ground is read as well as dark
+/// on light. Black when the render has no pixels there (its bitmap
+/// released, or the box off the page).
 fn ink_of(rendered: &RenderedPage, quad: &ImageQuad) -> [u8; 3] {
     const BLACK: [u8; 3] = [0, 0, 0];
     let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
@@ -252,10 +254,23 @@ fn ink_of(rendered: &RenderedPage, quad: &ImageQuad) -> [u8; 3] {
     let mut levels: Vec<u32> = samples.iter().map(|&c| brightness(c)).collect();
     let middle = levels.len() / 2;
     let paper = *levels.select_nth_unstable(middle).1;
-    samples
+    let furthest = samples
+        .iter()
+        .map(|&c| brightness(c).abs_diff(paper))
+        .max()
+        .unwrap_or(0);
+    let mut ink: Vec<(u32, [u8; 3])> = samples
         .into_iter()
-        .max_by_key(|&c| brightness(c).abs_diff(paper))
-        .unwrap_or(BLACK)
+        .map(|c| (brightness(c).abs_diff(paper), c))
+        .filter(|&(away, _)| away * 2 >= furthest)
+        .collect();
+    if ink.is_empty() {
+        return BLACK;
+    }
+    let middle = ink.len() / 2;
+    ink.select_nth_unstable_by_key(middle, |&(away, _)| away)
+        .1
+         .1
 }
 
 /// `span`'s polygon with its points in reading order, the edge from the
@@ -528,30 +543,48 @@ mod tests {
         assert_eq!(drop_covered_words(&mut spans, &grey, &render), 1);
         assert_eq!(texts(&spans), ["black"]);
 
+        // A 9 x 3 px page on `ground`, with `marks` painted on it.
+        let ink = |ground: u8, marks: &[(usize, [u8; 3])]| {
+            let mut pixels = vec![ground; 3 * 9 * 3];
+            for &(at, colour) in marks {
+                pixels[3 * at..3 * at + 3].copy_from_slice(&colour);
+            }
+            let transform =
+                PageTransform::from_corners(9, 3, (0.0, 3.0), (9.0, 3.0), (0.0, 0.0)).unwrap();
+            let page = RenderedPage::new(
+                1,
+                9.0,
+                3.0,
+                9,
+                3,
+                27,
+                RenderPixelFormat::Rgb8,
+                pixels,
+                transform,
+            )
+            .unwrap();
+            let quad = ImageQuad::new([
+                ImagePoint::new(0.0, 0.0),
+                ImagePoint::new(9.0, 0.0),
+                ImagePoint::new(9.0, 3.0),
+                ImagePoint::new(0.0, 3.0),
+            ]);
+            ink_of(&page, &quad)
+        };
         // White print on a dark ground is read as white, not as the ground.
-        let mut pixels = vec![0u8; 3 * 9 * 3];
-        pixels[3 * 13..3 * 14].copy_from_slice(&[255, 255, 255]);
-        let transform =
-            PageTransform::from_corners(9, 3, (0.0, 3.0), (9.0, 3.0), (0.0, 0.0)).unwrap();
-        let page = RenderedPage::new(
-            1,
-            9.0,
-            3.0,
-            9,
-            3,
-            27,
-            RenderPixelFormat::Rgb8,
-            pixels,
-            transform,
-        )
-        .unwrap();
-        let quad = ImageQuad::new([
-            ImagePoint::new(0.0, 0.0),
-            ImagePoint::new(9.0, 0.0),
-            ImagePoint::new(9.0, 3.0),
-            ImagePoint::new(0.0, 3.0),
-        ]);
-        assert_eq!(ink_of(&page, &quad), [255, 255, 255]);
+        assert_eq!(ink(0, &[(13, [255, 255, 255])]), [255, 255, 255]);
+        // Grey print with a black speck in its box is read as grey.
+        let grey = [64, 64, 64];
+        let marks = [
+            (1, grey),
+            (2, grey),
+            (10, grey),
+            (11, grey),
+            (19, grey),
+            (20, grey),
+            (5, [0, 0, 0]),
+        ];
+        assert_eq!(ink(255, &marks), grey);
     }
 
     #[test]
