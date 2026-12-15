@@ -751,10 +751,10 @@ where
         render_time_ms = render_time_ms.saturating_add(run.render_time_ms);
         ocr_time_ms = ocr_time_ms.saturating_add(run.ocr_time_ms);
         pages.extend(run.pages.into_iter().map(|mut page| {
-            page.rendered.release_pixels();
             // Words a covering annotation hides leave the spans before
             // fusion, the repeat evidence and the retained recognition
-            // see them, as they leave native extraction.
+            // see them, as they leave native extraction. The bitmap is
+            // still held, for the ink a highlight is judged against.
             if let Some(covers) = covers.get(&page.ocr.page_number) {
                 let removed = drop_covered_words(&mut page.ocr.spans, covers, &page.rendered);
                 if removed > 0 {
@@ -762,6 +762,7 @@ where
                     page.ocr.mean_confidence = mean_confidence(&page.ocr.spans);
                 }
             }
+            page.rendered.release_pixels();
             page
         }));
     }
