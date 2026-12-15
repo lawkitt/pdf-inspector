@@ -347,23 +347,21 @@ impl PageCovers {
         })
     }
 
-    /// The boxes, in the page's user space, of the marks that hide what lies
-    /// under them: every box of a mark that hides any text, and a
-    /// highlight's box when the ink under it, which `ink` gives for the box,
-    /// is within [`COVER_CONTRAST`] of its colour. A box that is not finite
-    /// cannot be placed and is left out: no word is ever found under it
-    /// either ([`Self::covers_ocr_word_in`]).
+    /// The boxes, in the page's user space, of the marks that may hide what
+    /// lies under them: with `None`, a box that hides any text; with a
+    /// highlight's colour, one that hides ink of low contrast with it
+    /// ([`hides_ink_of`]). A box that is not finite cannot be placed and is
+    /// left out: no word is ever found under it either
+    /// ([`Self::covers_ocr_word_in`]).
     #[cfg(all(feature = "ocr", not(target_arch = "wasm32")))]
-    pub(crate) fn hiding_boxes(&self, mut ink: impl FnMut([f32; 4]) -> [u8; 3]) -> Vec<[f32; 4]> {
+    pub(crate) fn hiding_marks(&self) -> impl Iterator<Item = ([f32; 4], Option<[u8; 3]>)> + '_ {
         self.covers
             .iter()
             .filter(|cover| cover.area.iter().all(|v| v.is_finite()))
-            .filter(|cover| match cover.hides {
-                Hides::All => true,
-                Hides::LowContrast(mark) => contrast(ink(cover.area), mark) < COVER_CONTRAST,
+            .map(|cover| match cover.hides {
+                Hides::All => (cover.area, None),
+                Hides::LowContrast(mark) => (cover.area, Some(mark)),
             })
-            .map(|cover| cover.area)
-            .collect()
     }
 
     /// Marks for tests elsewhere in the crate: each box hides any text
@@ -609,6 +607,13 @@ struct Word {
     start: usize,
     end: usize,
     covered: bool,
+}
+
+/// Whether a highlight of colour `mark` hides `ink`: they are within
+/// [`COVER_CONTRAST`] of each other.
+#[cfg(all(feature = "ocr", not(target_arch = "wasm32")))]
+pub(crate) fn hides_ink_of(mark: [u8; 3], ink: [u8; 3]) -> bool {
+    contrast(ink, mark) < COVER_CONTRAST
 }
 
 /// Whether the annotation is drawn: neither `Hidden` (2) nor `NoView` (32)
