@@ -38,11 +38,17 @@
 //! The unit is a word: the non-whitespace characters of one text run
 //! between whitespace (CJK text written without spaces is one word; a run
 //! carrying a producer's ActualText is one word). Its box spans, across the
-//! run, the advance of its characters, every character of the run taking
-//! the same share of the run's width (half an em each when the font gives
-//! no advance, the estimate the run's width already holds), and, up the
-//! run, from a quarter of the run's height below the baseline to its height
-//! above it. A word is covered when one box of one covering mark holds at
+//! run, what its characters' glyphs paint, each glyph placed by its own
+//! advance from the font's widths, the `Tf` size, `Tc`, `Tw` and `Tz` (the
+//! advances the run's width sums; see `glyph_boxes`), and, up the run, from
+//! a quarter of the run's height below the baseline to its height above it.
+//! A run whose glyphs were not measured (its font carries no widths) or
+//! whose text no longer reads as its glyphs gives every character the same
+//! share of the run's width instead (half an em each when the font gives no
+//! advance, the estimate the run's width already holds): in a proportional
+//! run (`WWWWWWWW 1234 iiiiiiiiiiii`) that share would put the digits under
+//! the `W`s, and a mark drawn tight over the digits would miss them
+//! (lawkitt/mdoc#1863). A word is covered when one box of one covering mark holds at
 //! least [`WORD_FRACTION`] of the word box's area (PdfCraft's rule): a mark
 //! grazing a word leaves it, a box over one number in a long line takes the
 //! number. Only runs within half a degree of upright are judged; text set at
@@ -61,13 +67,21 @@
 //! goes when one mark's box holds [`WORD_FRACTION`] of its box, so a mark
 //! over the end of a token (`Account:1234` under a mark on `1234`) takes
 //! the characters it covers and the rest of the word stays
-//! (lawkitt/mdoc#1850). A run that stands for other text (`/ActualText`) is
-//! one word and is not judged by character.
+//! (lawkitt/mdoc#1850).
+//!
+//! A run that stands for other text (`/ActualText`) cannot say which glyph
+//! each of its characters stands for, so it is not split: it is left out
+//! whole, and counts as hidden, when one mark's box holds [`WORD_FRACTION`]
+//! of any one of the glyphs its span paints (lawkitt/mdoc#1863);
+//! `/ActualText (Account:1234)` under a mark on the digits loses all of
+//! `Account:1234`. Leaving out too much is the safe side of a redaction. A
+//! span whose glyphs were not measured is judged by the same shares of its
+//! characters.
 //!
 //! A run whose words are all covered is left out whole. A run with covered
 //! and uncovered words or characters is split at the boundaries between them into
 //! consecutive pieces of one kind, the whitespace at each cut dropped, every
-//! piece placed by the same per-character share; the covered pieces are
+//! piece placed where its characters are; the covered pieces are
 //! left out and count, with the rest of the page's hidden runs, in
 //! stretches.
 //!
@@ -122,6 +136,7 @@ use lopdf::{Dictionary, Document, Object, ObjectId};
 use super::annotations::{name, number, quads, rect, MAX_ANNOTATION_QUADS};
 use super::clip_boundaries::ClipRect;
 use super::fonts::resolve_array;
+use super::glyph_boxes::{char_boxes, GlyphBox, ItemGlyphs};
 use super::hidden_paint::ShownRun;
 use super::optional_content::{owner_off, OffLayers};
 use crate::types::{ItemCoverage, ItemType, TextItem};
@@ -435,13 +450,15 @@ impl PageCovers {
     }
 
     /// Per word of `item` (see the module docs), whether a mark covers it;
-    /// `None` when the run is not judged. `reads_back` when the run reads
-    /// towards -x.
+    /// `None` when the run is not judged. `places` says where its
+    /// characters lie; `glyphs` are the boxes of the glyphs its span paints,
+    /// when measured.
     fn covered_words(
         &self,
         item: &TextItem,
         one_word: bool,
-        reads_back: bool,
+        places: Places<'_>,
+        glyphs: Option<&[GlyphBox]>,
     ) -> Option<Vec<Word>> {
         if !matches!(item.item_type, ItemType::Text)
             || item.text.trim().is_empty()
@@ -480,7 +497,14 @@ impl PageCovers {
                 }]
             });
         }
-        let run_box = [item.x, bottom, item.x + item.width, top];
+        // The run's box reaches every glyph it was measured to paint.
+        let (left, right) = glyphs
+            .into_iter()
+            .flatten()
+            .fold((item.x, item.x + item.width), |(left, right), glyph| {
+                (left.min(glyph.left), right.max(glyph.right))
+            });
+        let run_box = [left, bottom, right, top];
         let hiding: Vec<[f32; 4]> = self
             .covers
             .iter()
@@ -490,14 +514,46 @@ impl PageCovers {
         if hiding.is_empty() {
             return None;
         }
-        let mut words = Vec::new();
+        // Whether one mark holds half of the stretch `left..right` of the
+        // run; a stretch that paints no width, when one holds its place
+        // across half the run's height.
+        let covers_stretch = |left: f32, right: f32| {
+            if right > left {
+                let area = (right - left) * (top - bottom);
+                hiding.iter().any(|cover| {
+                    overlap(*cover, [left, bottom, right, top]) >= WORD_FRACTION * area
+                })
+            } else {
+                hiding.iter().any(|cover| {
+                    cover[0] <= left
+                        && left <= cover[2]
+                        && cover[3].min(top) - cover[1].max(bottom)
+                            >= WORD_FRACTION * (top - bottom)
+                })
+            }
+        };
         if one_word {
-            words.push(Word {
+            // Replacement text says nothing of which glyph each character
+            // stands for: a mark over one of the span's glyphs takes it all.
+            let covered = match glyphs.filter(|glyphs| !glyphs.is_empty()) {
+                Some(glyphs) => glyphs
+                    .iter()
+                    .any(|glyph| covers_stretch(glyph.left, glyph.right)),
+                None => (0..chars.len())
+                    .filter(|&i| !chars[i].is_whitespace())
+                    .any(|i| {
+                        let (left, right) = span(item, chars.len(), i, i + 1, places);
+                        covers_stretch(left, right)
+                    }),
+            };
+            return Some(vec![Word {
                 start: 0,
                 end: chars.len(),
-                covered: false,
-            });
-        } else {
+                covered,
+            }]);
+        }
+        let mut words = Vec::new();
+        {
             let mut start = None;
             for (i, c) in chars.iter().enumerate() {
                 match (c.is_whitespace(), start) {
@@ -522,17 +578,13 @@ impl PageCovers {
             }
         }
         let covers_box = |start: usize, end: usize| {
-            let (left, right) = span(item, chars.len(), start, end, reads_back);
-            let area = (right - left) * (top - bottom);
-            area > 0.0
-                && hiding.iter().any(|cover| {
-                    overlap(*cover, [left, bottom, right, top]) >= WORD_FRACTION * area
-                })
+            let (left, right) = span(item, chars.len(), start, end, places);
+            covers_stretch(left, right)
         };
         let mut pieces = Vec::with_capacity(words.len());
         for mut word in words {
             word.covered = covers_box(word.start, word.end);
-            if word.covered || one_word {
+            if word.covered {
                 pieces.push(word);
                 continue;
             }
@@ -555,18 +607,36 @@ impl PageCovers {
     }
 }
 
-/// Where characters `start..end` of the `len` of `item` lie across the
-/// page, each taking the same share of its width: from the left end, or
-/// from the right end when the run reads towards -x.
-fn span(item: &TextItem, len: usize, start: usize, end: usize, reads_back: bool) -> (f32, f32) {
-    let share = item.width / len as f32;
-    if reads_back {
-        (
-            item.x + (len - end) as f32 * share,
-            item.x + (len - start) as f32 * share,
-        )
-    } else {
-        (item.x + start as f32 * share, item.x + end as f32 * share)
+/// Where the characters of a run lie across the page.
+#[derive(Clone, Copy, Debug)]
+enum Places<'a> {
+    /// Each takes the same share of the run's width: from the left end, or
+    /// from the right end when the run reads towards -x.
+    Even { reads_back: bool },
+    /// Each lies where its glyph does, one box per character (see
+    /// `glyph_boxes`).
+    Glyphs(&'a [[f32; 2]]),
+}
+
+/// Where characters `start..end` of the `len` of `item` lie across the page.
+fn span(item: &TextItem, len: usize, start: usize, end: usize, places: Places<'_>) -> (f32, f32) {
+    match places {
+        Places::Glyphs(boxes) => boxes[start..end]
+            .iter()
+            .fold((f32::INFINITY, f32::NEG_INFINITY), |(left, right), b| {
+                (left.min(b[0]), right.max(b[1]))
+            }),
+        Places::Even { reads_back } => {
+            let share = item.width / len as f32;
+            if reads_back {
+                (
+                    item.x + (len - end) as f32 * share,
+                    item.x + (len - start) as f32 * share,
+                )
+            } else {
+                (item.x + start as f32 * share, item.x + end as f32 * share)
+            }
+        }
     }
 }
 
@@ -734,8 +804,9 @@ fn contrast(a: [u8; 3], b: [u8; 3]) -> f32 {
 /// covered whole or not at all (see the module docs), keeping the vectors
 /// parallel to the items aligned: a piece takes its run's clip, ActualText
 /// flag and shown run, and the first uncovered piece its coverage, so the
-/// font diagnostics of the text that stays are kept. Returns, per item
-/// after the split, whether it is covered.
+/// font diagnostics of the text that stays are kept. `glyphs` holds, by
+/// item index, the boxes of the glyphs of the runs measured. Returns, per
+/// item after the split, whether it is covered.
 pub(super) fn split_covered_words(
     covers: &PageCovers,
     items: &mut Vec<TextItem>,
@@ -743,17 +814,45 @@ pub(super) fn split_covered_words(
     replaced_text: &mut Vec<bool>,
     coverage: &mut ItemCoverage,
     runs: &mut Vec<ShownRun>,
+    glyphs: &ItemGlyphs,
 ) -> Vec<bool> {
     let n = items.len();
     if covers.is_empty() {
         return vec![false; n];
     }
     debug_assert!(clips.len() == n && replaced_text.len() == n && runs.len() == n);
+    // Where each run's characters lie, when its glyphs were measured and
+    // its text is still theirs.
+    let places: Vec<Option<Vec<[f32; 2]>>> = items
+        .iter()
+        .enumerate()
+        .zip(replaced_text.iter())
+        .map(|((index, item), &replaced)| {
+            glyphs
+                .get(&index)
+                .filter(|_| !replaced)
+                .and_then(|glyphs| char_boxes(&item.text, glyphs))
+        })
+        .collect();
+    let place = |index: usize, run: &ShownRun| match &places[index] {
+        Some(boxes) => Places::Glyphs(boxes),
+        None => Places::Even {
+            reads_back: run.reads_back(),
+        },
+    };
     let verdicts: Vec<Option<Vec<Word>>> = items
         .iter()
+        .enumerate()
         .zip(replaced_text.iter())
         .zip(runs.iter())
-        .map(|((item, &one_word), run)| covers.covered_words(item, one_word, run.reads_back()))
+        .map(|(((index, item), &one_word), run)| {
+            covers.covered_words(
+                item,
+                one_word,
+                place(index, run),
+                glyphs.get(&index).map(Vec::as_slice),
+            )
+        })
         .collect();
     if verdicts
         .iter()
@@ -770,12 +869,13 @@ pub(super) fn split_covered_words(
     let mut new_runs = Vec::with_capacity(n);
     let old_coverage = std::mem::take(coverage);
     let mut old_coverage = old_coverage.into_iter();
-    for ((((item, clip), replaced), run), words) in std::mem::take(items)
+    for (index, ((((item, clip), replaced), run), words)) in std::mem::take(items)
         .into_iter()
         .zip(clips.drain(..))
         .zip(replaced_text.drain(..))
         .zip(runs.drain(..))
         .zip(verdicts)
+        .enumerate()
     {
         let item_coverage = old_coverage.next().unwrap_or_default();
         let words = words.unwrap_or_default();
@@ -799,7 +899,7 @@ pub(super) fn split_covered_words(
                 j += 1;
             }
             let (start, end) = (words[i].start, words[j].end);
-            let (left, right) = span(&item, chars.len(), start, end, run.reads_back());
+            let (left, right) = span(&item, chars.len(), start, end, place(index, &run));
             let mut piece = item.clone();
             piece.text = chars[start..end].iter().collect();
             piece.x = left;
@@ -1016,6 +1116,7 @@ mod tests {
             &mut replaced,
             &mut coverage,
             &mut runs,
+            &ItemGlyphs::new(),
         );
         assert_eq!(items.len(), covered.len());
         assert_eq!(clips.len(), covered.len());
@@ -1106,11 +1207,102 @@ mod tests {
     }
 
     #[test]
-    fn an_actual_text_run_is_one_word() {
+    fn an_actual_text_run_goes_whole_under_a_mark_on_any_of_its_glyphs() {
+        let even = Places::Even { reads_back: false };
+        // Over "beta" of the 16 even shares: the replacement goes whole.
         let page = covers(&[([128.0, 690.0, 152.0, 715.0], Hides::All)]);
-        let words = page.covered_words(&line(), true, false).unwrap();
+        let words = page.covered_words(&line(), true, even, None).unwrap();
         assert_eq!(words.len(), 1);
+        assert!(words[0].covered);
+        // Over under half of one share: it stays.
+        let edge = covers(&[([128.0, 690.0, 132.0, 715.0], Hides::All)]);
+        let words = edge.covered_words(&line(), true, even, None).unwrap();
         assert!(!words[0].covered);
+        // `/ActualText (Account:1234)` over glyphs drawn apart: a mark on
+        // the last glyph alone takes the whole replacement.
+        let replaced = run("Account:1234", 100.0, 120.0);
+        let glyphs: Vec<GlyphBox> = (0..4)
+            .map(|i| GlyphBox {
+                text: String::new(),
+                left: 100.0 + 30.0 * i as f32,
+                right: 110.0 + 30.0 * i as f32,
+            })
+            .collect();
+        let last = covers(&[([189.0, 690.0, 211.0, 715.0], Hides::All)]);
+        let words = last
+            .covered_words(&replaced, true, even, Some(&glyphs))
+            .unwrap();
+        assert!(words[0].covered);
+        // A mark between the glyphs covers none of them.
+        let between = covers(&[([111.0, 690.0, 129.0, 715.0], Hides::All)]);
+        let words = between
+            .covered_words(&replaced, true, even, Some(&glyphs))
+            .unwrap();
+        assert!(!words[0].covered);
+    }
+
+    /// `WWWWWWWW 1234 iiiiiiiiiiii` in Helvetica at 10 points, from 100:
+    /// its glyph boxes and the item it makes.
+    fn proportional_run() -> (TextItem, Vec<GlyphBox>) {
+        let mut glyphs = Vec::new();
+        let mut pen = 100.0;
+        for c in "WWWWWWWW 1234 iiiiiiiiiiii".chars() {
+            let width = match c {
+                'W' => 9.44,
+                'i' => 2.22,
+                ' ' => 2.78,
+                _ => 5.56,
+            };
+            glyphs.push(GlyphBox {
+                text: c.to_string(),
+                left: pen,
+                right: pen + width,
+            });
+            pen += width;
+        }
+        (
+            run("WWWWWWWW 1234 iiiiiiiiiiii", 100.0, pen - 100.0),
+            glyphs,
+        )
+    }
+
+    #[test]
+    fn a_mark_tight_over_the_digits_of_a_proportional_run_takes_them() {
+        let (item, glyphs) = proportional_run();
+        // The digits lie at 178.30..200.54; their even shares at
+        // 135.46..150.11, under the W's.
+        let digits = covers(&[([178.0, 698.0, 200.8, 708.0], Hides::All)]);
+        let mut items = vec![item.clone()];
+        let mut clips = vec![None];
+        let mut replaced = vec![false];
+        let mut coverage: ItemCoverage = vec![Vec::new()];
+        let mut runs = vec![ShownRun::default()];
+        let covered = split_covered_words(
+            &digits,
+            &mut items,
+            &mut clips,
+            &mut replaced,
+            &mut coverage,
+            &mut runs,
+            &ItemGlyphs::from([(0, glyphs)]),
+        );
+        let texts: Vec<(&str, bool)> = items
+            .iter()
+            .map(|item| item.text.as_str())
+            .zip(covered.iter().copied())
+            .collect();
+        assert_eq!(
+            texts,
+            [("WWWWWWWW", false), ("1234", true), ("iiiiiiiiiiii", false)]
+        );
+        // The covered piece lies where the digits do.
+        assert!((items[1].x - 178.3).abs() < 0.01 && (items[1].width - 22.24).abs() < 0.01);
+        // Without the glyphs the same mark misses the digits.
+        let (items, covered) = split(&digits, vec![item]);
+        assert!(items
+            .iter()
+            .zip(covered)
+            .any(|(item, covered)| item.text.contains("1234") && !covered));
     }
 
     #[test]
@@ -1307,6 +1499,7 @@ mod tests {
             &mut replaced,
             &mut coverage,
             &mut runs,
+            &ItemGlyphs::new(),
         );
         assert_eq!(covered, [true, false]);
         assert!(coverage[0].is_empty());
