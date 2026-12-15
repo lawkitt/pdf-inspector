@@ -262,36 +262,57 @@ fn ink_of(rendered: &RenderedPage, quad: &ImageQuad) -> [u8; 3] {
 /// first to the second running along the text's upper side, and whether
 /// the span stands on its end.
 ///
-/// oar-ocr reads a region whose crop is at least 1.5 times as tall as it is
-/// wide turned a quarter turn anticlockwise (`rotate270` in its
-/// `get_rotate_crop_image`), so its text runs down the region from the top,
-/// the upper side of its letters on the right. The region's corners are
-/// ordered as oar-ocr orders them for that crop. A span of a page read
-/// turned upright (`orientation_degrees` set) keeps its points as they
-/// are: they come from the turned page, where its lines lay level.
+/// The corners are ordered as oar-ocr orders them for the region's crop,
+/// on the page as it was read: a page read turned upright
+/// (`orientation_degrees` set) has its points turned back first, as the
+/// crops were cut from the turned page. oar-ocr reads a region whose crop
+/// is at least 1.5 times as tall as it is wide turned a quarter turn
+/// anticlockwise (`rotate270` in its `get_rotate_crop_image`), so its text
+/// runs down the region from the top, the upper side of its letters on the
+/// right; that holds for a line across a turned page too.
 fn reading_quad(span: &OcrSpan) -> (ImageQuad, bool) {
-    if span.orientation_degrees.is_some() {
-        return (span.polygon, false);
-    }
-    let mut sorted = span.polygon.points;
-    sorted.sort_by(|a, b| a.x.partial_cmp(&b.x).unwrap_or(std::cmp::Ordering::Equal));
-    let (tl, bl) = if sorted[1].y < sorted[0].y {
-        (sorted[1], sorted[0])
-    } else {
-        (sorted[0], sorted[1])
+    // The quarter turns clockwise the page was read turned
+    // (`orientation_degrees` is the turn back, see `vision::oar`).
+    let turns = span.orientation_degrees.map_or(0, |degrees| {
+        (4 - (degrees / 90.0).round() as i32).rem_euclid(4)
+    });
+    // The points on the turned page, up to a shift, which ordering ignores.
+    let read = span.polygon.points.map(|p| match turns {
+        1 => ImagePoint::new(-p.y, p.x),
+        2 => ImagePoint::new(-p.x, -p.y),
+        3 => ImagePoint::new(p.y, -p.x),
+        _ => p,
+    });
+    let mut sorted = [0usize, 1, 2, 3];
+    sorted.sort_by(|&a, &b| {
+        read[a]
+            .x
+            .partial_cmp(&read[b].x)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let upper = |a: usize, b: usize| {
+        if read[b].y < read[a].y {
+            (b, a)
+        } else {
+            (a, b)
+        }
     };
-    let (tr, br) = if sorted[3].y < sorted[2].y {
-        (sorted[3], sorted[2])
-    } else {
-        (sorted[2], sorted[3])
-    };
-    let distance = |p: ImagePoint, q: ImagePoint| (p.x - q.x).hypot(p.y - q.y);
+    let (tl, bl) = upper(sorted[0], sorted[1]);
+    let (tr, br) = upper(sorted[2], sorted[3]);
+    let distance = |a: usize, b: usize| (read[a].x - read[b].x).hypot(read[a].y - read[b].y);
     let width = distance(tl, tr).max(distance(br, bl));
     let height = distance(tl, bl).max(distance(tr, br));
+    let points = span.polygon.points;
     if height >= width * 1.5 {
-        (ImageQuad::new([tr, br, bl, tl]), true)
+        (
+            ImageQuad::new([points[tr], points[br], points[bl], points[tl]]),
+            true,
+        )
     } else {
-        (span.polygon, false)
+        (
+            ImageQuad::new([points[tl], points[tr], points[br], points[bl]]),
+            false,
+        )
     }
 }
 
@@ -570,12 +591,47 @@ mod tests {
         );
         assert!((br.y - 100.0 - 300.0 * 3.0 / 11.0).abs() < 1e-3 && br.x == 120.0);
         assert!((bl.y - br.y).abs() < 1e-3 && bl.x == 100.0);
-        // Read from a page turned upright, the same points are a level line.
+        // Read from a page turned upright, the same points are a level
+        // line on the turned page, read along its length as well.
         let mut spans = vec![OcrSpan {
             orientation_degrees: Some(90.0),
             ..tall("aaa bbb ccc")
         }];
-        assert_eq!(drop_covered_words(&mut spans, &covers, &rendered()), 0);
+        assert_eq!(drop_covered_words(&mut spans, &covers, &rendered()), 1);
+        assert_eq!(texts(&spans), ["aaa", "ccc"]);
+    }
+
+    #[test]
+    fn a_line_across_a_turned_page_is_cut_down_its_length() {
+        // A page read turned three quarter turns clockwise (90 degrees
+        // back): a line level on the page as rendered stands on its end on
+        // the turned page, and oar-ocr gives its corners as that crop's,
+        // turned back. "aaa bbb ccc" runs from pixel 300 to pixel 0 across
+        // pixels 100..120 down; "bbb" is at pixels 191..109.
+        let mut spans = vec![OcrSpan {
+            text: "aaa bbb ccc".to_string(),
+            polygon: ImageQuad::new([
+                ImagePoint::new(300.0, 100.0),
+                ImagePoint::new(300.0, 120.0),
+                ImagePoint::new(0.0, 120.0),
+                ImagePoint::new(0.0, 100.0),
+            ]),
+            confidence: 0.9,
+            orientation_degrees: Some(90.0),
+        }];
+        let covers = PageCovers::for_test(&[([200.0, 555.0, 400.0, 605.0], None)]);
+        assert_eq!(drop_covered_words(&mut spans, &covers, &rendered()), 1);
+        assert_eq!(texts(&spans), ["aaa", "ccc"]);
+        let xs = |span: &OcrSpan| {
+            let x = span.polygon.points.map(|p| p.x);
+            (
+                x.iter().copied().fold(f32::MAX, f32::min),
+                x.iter().copied().fold(f32::MIN, f32::max),
+            )
+        };
+        let (aaa, ccc) = (xs(&spans[0]), xs(&spans[1]));
+        assert!((aaa.0 - 300.0 * 8.0 / 11.0).abs() < 1e-3 && aaa.1 == 300.0);
+        assert!(ccc.0 == 0.0 && (ccc.1 - 300.0 * 3.0 / 11.0).abs() < 1e-3);
     }
 
     /// A word PDFium recovered from a text layer, on the line at y 700.
