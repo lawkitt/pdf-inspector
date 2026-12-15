@@ -174,7 +174,7 @@ fn declared_inline_image_len(header: &[u8]) -> Option<usize> {
     height.checked_mul(stride)
 }
 
-fn strip_pdf_comments(data: &[u8]) -> Vec<u8> {
+pub(crate) fn strip_pdf_comments(data: &[u8]) -> Vec<u8> {
     // Quick check: if no '%' present, return as-is (common case)
     if !data.contains(&b'%') {
         return data.to_vec();
