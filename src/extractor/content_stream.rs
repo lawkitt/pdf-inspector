@@ -997,6 +997,15 @@ pub(crate) fn extract_page_text_items_with_options(
             }
             _ => {}
         }
+        // Which way the run reads, for annotation covers to place its words
+        // (`'` and `"` move to the next line first, which turns nothing).
+        if matches!(op.operator.as_str(), "Tj" | "TJ" | "'" | "\"") {
+            let (along_x, _) = reading_direction(
+                &multiply_matrices(&text_matrix, &ctm),
+                current_font_size * horizontal_scale,
+            );
+            shown_run = shown_run.reading_back(along_x < 0.0);
+        }
         clips.observe(&op.operator, &op.operands, ctm);
         shown_clip = match op.operator.as_str() {
             "Tj" | "TJ" | "'" | "\"" => clips.rect(),

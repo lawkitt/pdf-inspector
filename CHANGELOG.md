@@ -74,7 +74,9 @@ version and date. Earlier releases are described in their
   opaque `/Highlight` within WCAG contrast 3 of the text's colours. A word
   is covered when one box of a mark holds at least half of it; the rest of
   its run stays. Only upright runs are judged, and `include_invisible` does
-  not bring covered words back. Rules ported from PdfCraft's audit
+  not bring covered words back. A form field's value under such a mark is
+  left out the same way, and a page with more covering marks than are read
+  is covered whole. Rules ported from PdfCraft's audit
   (storytold/pdfcraft, MIT OR Apache-2.0); synthetic fixtures for each case
   are in `tests/fixtures/visibility/`, written by
   `examples/annotation_cover_fixtures.rs` (lawkitt/mdoc#1563).

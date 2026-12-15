@@ -414,6 +414,22 @@ pub(super) struct ShownRun {
     /// Shown in optional content the default configuration turns off: no
     /// reader shows it, whatever its colour.
     off: bool,
+    /// The run reads towards -x in user space: a mirrored text matrix, a
+    /// negative `Tf` size or a negative `Tz`. Its first glyph is painted at
+    /// the right end of its box (see `annotation_covers`).
+    reads_back: bool,
+}
+
+impl ShownRun {
+    /// The run, marked as reading towards -x when `reads_back`.
+    pub(super) fn reading_back(self, reads_back: bool) -> ShownRun {
+        ShownRun { reads_back, ..self }
+    }
+
+    /// Whether the run reads towards -x.
+    pub(super) fn reads_back(&self) -> bool {
+        self.reads_back
+    }
 }
 
 /// The glyph runs shown inside an ActualText span, so that the replacement
@@ -1066,6 +1082,7 @@ impl<'a> PaintLog<'a> {
             seq: self.paints.len(),
             ink: ink.filter(|_| judged),
             off: self.off(),
+            reads_back: false,
         }
     }
 
@@ -1084,6 +1101,7 @@ impl<'a> PaintLog<'a> {
             seq: self.paints.len(),
             ink: None,
             off: self.off() || self.pending_form.is_some_and(|form| form.off),
+            reads_back: false,
         }
     }
 
@@ -1537,6 +1555,7 @@ mod tests {
             seq: 0,
             ink: None,
             off: false,
+            reads_back: false,
         };
         assert!(log.hides(&item, &unjudged));
     }
