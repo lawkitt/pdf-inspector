@@ -7,7 +7,7 @@ use thiserror::Error;
 
 use crate::types::{ItemType, TextItem};
 
-use super::comment_annotations::hide_comment_annotations;
+use super::comment_annotations::{hide_comment_annotations, Hide};
 use super::{
     PageRenderer, PageTransform, RenderBufferError, RenderOptions, RenderPixelFormat, RenderedPage,
 };
@@ -122,7 +122,7 @@ impl PdfiumRenderer {
         password: Option<&str>,
         options: &RenderOptions,
     ) -> Result<Vec<RenderedPage>, RenderError> {
-        self.render_pages_impl(pdf_bytes, pages, password, options)
+        self.render_pages_impl(pdf_bytes, pages, password, options, false)
     }
 
     /// Extracts positioned native text from selected 1-indexed pages.
@@ -177,12 +177,15 @@ impl PdfiumRenderer {
         Ok(recovered)
     }
 
+    /// Renders as [`Self::render_pages`] does; `hide_redactions` also hides
+    /// unapplied redactions (see [`RedactionsHidden`]).
     fn render_pages_impl(
         &self,
         pdf_bytes: &[u8],
         pages: &[u32],
         password: Option<&str>,
         options: &RenderOptions,
+        hide_redactions: bool,
     ) -> Result<Vec<RenderedPage>, RenderError> {
         if pages.is_empty() {
             return Ok(Vec::new());
@@ -192,7 +195,8 @@ impl PdfiumRenderer {
             return Err(RenderError::InvalidPageNumber);
         }
 
-        let (document, annotations) = self.load_render_document(pdf_bytes, password, options)?;
+        let (document, annotations) =
+            self.load_render_document(pdf_bytes, password, options, hide_redactions)?;
         let page_count = document.page_count();
 
         if let Some(&page) = pages.iter().find(|&&page| page as usize > page_count) {
@@ -233,8 +237,9 @@ impl PdfiumRenderer {
     /// The document to render, and whether to draw its annotations.
     ///
     /// Unless `options` asks for comment-type annotations, this is a copy
-    /// with them hidden (see `comment_annotations`), or the original when it
-    /// has none. When that cannot be verified (lopdf cannot read every
+    /// with them hidden (see `comment_annotations`), and with unapplied
+    /// redactions hidden as well when `hide_redactions`, or the original
+    /// when it has none to hide. When that cannot be verified (lopdf cannot read every
     /// annotation or page, the copy cannot be written, or PDFium cannot open
     /// it or sees other pages), the original is rendered with no annotations
     /// at all, so a comment's text never reaches OCR, and the reason logged.
@@ -243,12 +248,17 @@ impl PdfiumRenderer {
         pdf_bytes: &[u8],
         password: Option<&str>,
         options: &RenderOptions,
+        hide_redactions: bool,
     ) -> Result<(firecrawl_pdfium::PdfDocument, bool), RenderError> {
-        if !options.annotations || options.comment_annotations {
+        let hide = Hide {
+            comments: !options.comment_annotations,
+            redactions: hide_redactions,
+        };
+        if !options.annotations || !(hide.comments || hide.redactions) {
             let document = self.pdfium.load_document(pdf_bytes.to_vec(), password)?;
             return Ok((document, options.annotations));
         }
-        let reason = match hide_comment_annotations(pdf_bytes, password) {
+        let reason = match hide_comment_annotations(pdf_bytes, password, hide) {
             Ok(hidden) => {
                 let document = match hidden.bytes {
                     Some(copy) => self.pdfium.load_document(copy, password),
@@ -268,9 +278,7 @@ impl PdfiumRenderer {
             }
             Err(error) => error.to_string(),
         };
-        log::warn!(
-            "rendering without annotations: comment annotations could not be hidden ({reason})"
-        );
+        log::warn!("rendering without annotations: annotations could not be hidden ({reason})");
         let document = self.pdfium.load_document(pdf_bytes.to_vec(), password)?;
         Ok((document, false))
     }
@@ -412,7 +420,32 @@ impl PageRenderer for PdfiumRenderer {
         password: Option<&str>,
         options: &RenderOptions,
     ) -> Result<Vec<RenderedPage>, Self::Error> {
-        self.render_pages_impl(pdf_bytes, pages, password, options)
+        self.render_pages_impl(pdf_bytes, pages, password, options, false)
+    }
+}
+
+/// The renderer the OCR pipeline reads pages through: a [`PdfiumRenderer`]
+/// that also hides unapplied redactions, whatever
+/// [`RenderOptions::comment_annotations`] says, as the text their
+/// appearance shows is not the page's. The pipeline leaves out the words
+/// under a redaction by its area (`ocr_covers`); a caller that reads the
+/// render without that filter uses [`PdfiumRenderer`] itself, which draws
+/// redactions over what they cover.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RedactionsHidden<'a>(pub(crate) &'a PdfiumRenderer);
+
+impl PageRenderer for RedactionsHidden<'_> {
+    type Error = RenderError;
+
+    fn render_pages(
+        &self,
+        pdf_bytes: &[u8],
+        pages: &[u32],
+        password: Option<&str>,
+        options: &RenderOptions,
+    ) -> Result<Vec<RenderedPage>, Self::Error> {
+        self.0
+            .render_pages_impl(pdf_bytes, pages, password, options, true)
     }
 }
 

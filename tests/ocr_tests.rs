@@ -486,22 +486,12 @@ fn ocr_leaves_out_words_under_a_covering_annotation() {
     }
 }
 
-/// #1563: an unapplied redaction whose quads hold one word and whose
-/// appearance shows text of its own elsewhere in its wider `/Rect`. The
-/// appearance is not the page's text: the OCR render leaves it out, and the
-/// word under the quads stays out too.
-#[cfg(all(feature = "ocr", feature = "render-pdfium"))]
-#[test]
-fn a_redaction_s_appearance_text_stays_out_of_ocr() {
+/// `cover_redact_overlay.pdf` with its redaction's quads holding one word
+/// and its `/Rect` and appearance grown up into the empty space above the
+/// line, where the appearance writes `ovappearanceword`.
+#[cfg(feature = "render-pdfium")]
+fn redaction_with_appearance_text() -> Vec<u8> {
     use lopdf::{Document, Object};
-
-    let Some(model_directory) = std::env::var_os(MODEL_DIRECTORY_ENV) else {
-        eprintln!("skipping OCR runtime test because {MODEL_DIRECTORY_ENV} is not set");
-        return;
-    };
-    let Some(_renderer) = load_renderer() else {
-        return;
-    };
 
     let mut doc = Document::load_mem(
         &std::fs::read("tests/fixtures/visibility/cover_redact_overlay.pdf").unwrap(),
@@ -557,6 +547,47 @@ fn a_redaction_s_appearance_text_stays_out_of_ocr() {
     );
     let mut bytes = Vec::new();
     doc.save_to(&mut bytes).unwrap();
+    bytes
+}
+
+/// #1563: the redaction hiding is the OCR pipeline's own, as it leaves out
+/// the words under a redaction by its area. A caller that renders pages
+/// itself, for `run_ocr_pages` or any other use, still has the redaction
+/// drawn over what it covers.
+#[cfg(feature = "render-pdfium")]
+#[test]
+fn a_renderer_s_caller_still_has_redactions_drawn() {
+    let Some(renderer) = load_renderer() else {
+        return;
+    };
+    let bytes = redaction_with_appearance_text();
+    let options = RenderOptions::new().dpi(72.0);
+    let drawn = renderer.render_pages(&bytes, &[1], None, &options).unwrap();
+    let bare = renderer
+        .render_pages(&bytes, &[1], None, &options.clone().annotations(false))
+        .unwrap();
+    assert!(
+        drawn[0].pixels() != bare[0].pixels(),
+        "the redaction is drawn"
+    );
+}
+
+/// #1563: an unapplied redaction whose quads hold one word and whose
+/// appearance shows text of its own elsewhere in its wider `/Rect`. The
+/// appearance is not the page's text: the OCR render leaves it out, and the
+/// word under the quads stays out too.
+#[cfg(all(feature = "ocr", feature = "render-pdfium"))]
+#[test]
+fn a_redaction_s_appearance_text_stays_out_of_ocr() {
+    let Some(model_directory) = std::env::var_os(MODEL_DIRECTORY_ENV) else {
+        eprintln!("skipping OCR runtime test because {MODEL_DIRECTORY_ENV} is not set");
+        return;
+    };
+    let Some(_renderer) = load_renderer() else {
+        return;
+    };
+
+    let bytes = redaction_with_appearance_text();
 
     let ocr = OcrOptions::new()
         .mode(OcrMode::Force)

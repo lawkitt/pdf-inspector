@@ -7,10 +7,12 @@
 //! recognized into the page's Markdown. [`hide_comment_annotations`] returns
 //! a copy of the file in which those annotations carry the Hidden flag, so
 //! the renderer leaves them out while stamps, ink, links, form widgets and
-//! every other annotation are still drawn. Unapplied redactions are hidden
-//! too: the text their appearance or `/OverlayText` shows is not the page's,
-//! and the words under them are left out of what OCR reads by the
-//! redaction's own area (`ocr_covers`), not by what it paints.
+//! every other annotation are still drawn. For the OCR pipeline, unapplied
+//! redactions are hidden too ([`Hide::redactions`]): the text their
+//! appearance or `/OverlayText` shows is not the page's, and the pipeline
+//! leaves the words under them out of what OCR reads by the redaction's own
+//! area (`ocr_covers`), not by what it paints. A render read without that
+//! filter keeps them drawn, so what they paint over stays hidden.
 //!
 //! The copy is the original file followed by one incremental update (PDF
 //! 32000-1, 7.5.6) that redefines the affected objects. Nothing before the
@@ -34,9 +36,33 @@ pub(crate) const COMMENT_SUBTYPES: [&[u8]; 7] = [
     b"Squiggly",
 ];
 
-/// Annotation subtypes hidden from OCR renders that are not comments:
-/// unapplied redactions, whose appearance may show text of its own.
+/// Annotation subtypes hidden from the OCR pipeline's renders that are not
+/// comments: unapplied redactions, whose appearance may show text of its
+/// own.
 const MARK_SUBTYPES: [&[u8]; 1] = [b"Redact"];
+
+/// Which annotations a render copy hides.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Hide {
+    /// The comment-type annotations, [`COMMENT_SUBTYPES`].
+    pub(crate) comments: bool,
+    /// Unapplied redactions, [`MARK_SUBTYPES`]: only for a render whose
+    /// reader leaves out the words under them by their area.
+    pub(crate) redactions: bool,
+}
+
+impl Hide {
+    #[cfg(test)]
+    const ALL: Hide = Hide {
+        comments: true,
+        redactions: true,
+    };
+
+    fn hides(self, subtype: &[u8]) -> bool {
+        (self.comments && COMMENT_SUBTYPES.contains(&subtype))
+            || (self.redactions && MARK_SUBTYPES.contains(&subtype))
+    }
+}
 
 /// Annotation flag bit 2 (PDF 32000-1, table 165): do not display or print.
 const HIDDEN_FLAG: i64 = 2;
@@ -83,8 +109,7 @@ pub(crate) struct HiddenCopy {
     pub(crate) page_count: usize,
 }
 
-/// A copy of `pdf` whose comment-type annotations ([`COMMENT_SUBTYPES`]) are
-/// hidden. Fails when that cannot be made or verified: every page's
+/// A copy of `pdf` whose annotations `hide` names are hidden. Fails when that cannot be made or verified: every page's
 /// `/Annots` entries must resolve.
 ///
 /// Every page is covered, not only the ones about to be rendered, so the
@@ -94,13 +119,14 @@ pub(crate) struct HiddenCopy {
 pub(crate) fn hide_comment_annotations(
     pdf: &[u8],
     password: Option<&str>,
+    hide: Hide,
 ) -> Result<HiddenCopy, HideError> {
     let header = pdf.windows(5).position(|w| w == b"%PDF-").unwrap_or(0);
     let pdf = &pdf[header..];
     let doc = load(pdf, password).map_err(HideError::Load)?;
     let page_count = doc.get_pages().len();
 
-    let changes = hidden_objects(&doc).map_err(HideError::Unverified)?;
+    let changes = hidden_objects(&doc, hide).map_err(HideError::Unverified)?;
     let bytes = if changes.is_empty() {
         None
     } else {
@@ -158,7 +184,7 @@ fn load(pdf: &[u8], password: Option<&str>) -> Result<Document, lopdf::Error> {
     }
 }
 
-/// The objects to redefine: each comment annotation that is an indirect
+/// The objects to redefine: each annotation `hide` names that is an indirect
 /// object, with the Hidden flag set, and the `/Annots` array (or the page,
 /// when the array is direct) for annotations written directly in it.
 ///
@@ -167,7 +193,7 @@ fn load(pdf: &[u8], password: Option<&str>) -> Result<Document, lopdf::Error> {
 /// damaged object), or there are more entries than [`MAX_ANNOTS_EXAMINED`]:
 /// PDFium may still draw what was not seen. An entry that is present but not
 /// a dictionary is no annotation to PDFium either.
-fn hidden_objects(doc: &Document) -> Result<Vec<(ObjectId, Object)>, String> {
+fn hidden_objects(doc: &Document, hide: Hide) -> Result<Vec<(ObjectId, Object)>, String> {
     let mut changes = Vec::new();
     let mut seen = HashSet::new();
     let mut examined = 0usize;
@@ -201,7 +227,7 @@ fn hidden_objects(doc: &Document) -> Result<Vec<(ObjectId, Object)>, String> {
                         continue;
                     }
                     match doc.get_object(*id) {
-                        Ok(Object::Dictionary(dict)) if is_comment(doc, dict) => {
+                        Ok(Object::Dictionary(dict)) if is_hidden(doc, dict, hide) => {
                             changes.push((*id, Object::Dictionary(hidden(doc, dict))));
                         }
                         Ok(_) => {}
@@ -209,7 +235,7 @@ fn hidden_objects(doc: &Document) -> Result<Vec<(ObjectId, Object)>, String> {
                         Err(_) => return Err(format!("annotation {id:?} could not be read")),
                     }
                 }
-                Object::Dictionary(dict) if is_comment(doc, dict) => {
+                Object::Dictionary(dict) if is_hidden(doc, dict, hide) => {
                     direct.get_or_insert_with(|| annots.clone())[index] =
                         Object::Dictionary(hidden(doc, dict));
                 }
@@ -242,13 +268,11 @@ fn never_written(doc: &Document, id: ObjectId) -> bool {
     )
 }
 
-fn is_comment(doc: &Document, dict: &Dictionary) -> bool {
+fn is_hidden(doc: &Document, dict: &Dictionary, hide: Hide) -> bool {
     dict.get(b"Subtype")
         .and_then(|subtype| doc.dereference(subtype))
         .and_then(|(_, subtype)| subtype.as_name())
-        .is_ok_and(|subtype| {
-            COMMENT_SUBTYPES.contains(&subtype) || MARK_SUBTYPES.contains(&subtype)
-        })
+        .is_ok_and(|subtype| hide.hides(subtype))
 }
 
 /// `dict` with the Hidden flag added to its `/F` flags.
@@ -388,7 +412,7 @@ mod tests {
         for xref_stream in [false, true] {
             for direct in [false, true] {
                 let original = document(all_kinds(), direct, xref_stream);
-                let copy = hide_comment_annotations(&original, None)
+                let copy = hide_comment_annotations(&original, None, Hide::ALL)
                     .unwrap()
                     .bytes
                     .expect("comments to hide");
@@ -406,9 +430,38 @@ mod tests {
     }
 
     #[test]
+    fn redactions_are_hidden_only_when_asked() {
+        let original = document(all_kinds(), false, false);
+        let comments_only = Hide {
+            comments: true,
+            redactions: false,
+        };
+        let copy = hide_comment_annotations(&original, None, comments_only)
+            .unwrap()
+            .bytes
+            .unwrap();
+        let mut expected = expected_flags();
+        *expected.last_mut().unwrap() = ("Redact".to_string(), 0);
+        assert_eq!(flags_of(&copy), expected);
+
+        let redactions_only = Hide {
+            comments: false,
+            redactions: true,
+        };
+        let copy = hide_comment_annotations(&original, None, redactions_only)
+            .unwrap()
+            .bytes
+            .unwrap();
+        let flags = flags_of(&copy);
+        assert!(flags
+            .iter()
+            .all(|(subtype, flags)| (*flags & 2 != 0) == (subtype == "Redact")));
+    }
+
+    #[test]
     fn keeps_existing_flags_beside_hidden() {
         let original = document(vec![annot("FreeText", Some(4 | 32))], false, false);
-        let copy = hide_comment_annotations(&original, None)
+        let copy = hide_comment_annotations(&original, None, Hide::ALL)
             .unwrap()
             .bytes
             .unwrap();
@@ -422,12 +475,12 @@ mod tests {
             false,
             false,
         );
-        assert!(hide_comment_annotations(&original, None)
+        assert!(hide_comment_annotations(&original, None, Hide::ALL)
             .unwrap()
             .bytes
             .is_none());
         let original = document(Vec::new(), true, false);
-        assert!(hide_comment_annotations(&original, None)
+        assert!(hide_comment_annotations(&original, None, Hide::ALL)
             .unwrap()
             .bytes
             .is_none());
@@ -438,7 +491,7 @@ mod tests {
         let original = document(vec![annot("Text", None)], false, false);
         let mut prefixed = b"--boundary\r\n\r\n".to_vec();
         prefixed.extend_from_slice(&original);
-        let copy = hide_comment_annotations(&prefixed, None)
+        let copy = hide_comment_annotations(&prefixed, None, Hide::ALL)
             .unwrap()
             .bytes
             .unwrap();
@@ -449,7 +502,7 @@ mod tests {
     #[test]
     fn reports_the_pages_lopdf_found() {
         let original = document(vec![annot("Stamp", None)], false, false);
-        let hidden = hide_comment_annotations(&original, None).unwrap();
+        let hidden = hide_comment_annotations(&original, None, Hide::ALL).unwrap();
         assert_eq!(hidden.page_count, 1);
     }
 
@@ -459,7 +512,7 @@ mod tests {
         annots.push(annot("FreeText", None));
         let original = document(annots, true, false);
         assert!(matches!(
-            hide_comment_annotations(&original, None),
+            hide_comment_annotations(&original, None, Hide::ALL),
             Err(HideError::Unverified(_))
         ));
     }
@@ -501,20 +554,20 @@ mod tests {
     fn an_annotation_lopdf_could_not_load_cannot_be_verified() {
         let listed = file_with_unreadable_annotation(true);
         assert!(matches!(
-            hide_comment_annotations(&listed, None),
+            hide_comment_annotations(&listed, None, Hide::ALL),
             Err(HideError::Unverified(_))
         ));
         // References to objects the file never wrote are null to every
         // reader, so they leave nothing to hide.
         let unlisted = file_with_unreadable_annotation(false);
-        let hidden = hide_comment_annotations(&unlisted, None).unwrap();
+        let hidden = hide_comment_annotations(&unlisted, None, Hide::ALL).unwrap();
         assert!(hidden.bytes.is_none());
     }
 
     #[test]
     fn unreadable_input_is_an_error() {
         assert!(matches!(
-            hide_comment_annotations(b"not a pdf", None),
+            hide_comment_annotations(b"not a pdf", None, Hide::ALL),
             Err(HideError::Load(_))
         ));
     }
@@ -555,7 +608,7 @@ mod tests {
                 skipped.push(format!("{name}: PDFium cannot render it"));
                 continue;
             };
-            let hidden = hide_comment_annotations(&bytes, password)
+            let hidden = hide_comment_annotations(&bytes, password, Hide::ALL)
                 .unwrap_or_else(|error| panic!("{name}: comments not verified: {error}"));
             if hidden.page_count != original_page_count(&renderer, &bytes, password) {
                 page_count_differs.push(name.clone());
@@ -610,7 +663,7 @@ mod tests {
     #[test]
     fn update_trailer_keeps_only_document_entries() {
         let original = document(all_kinds(), false, true);
-        let copy = hide_comment_annotations(&original, None)
+        let copy = hide_comment_annotations(&original, None, Hide::ALL)
             .unwrap()
             .bytes
             .unwrap();

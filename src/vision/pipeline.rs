@@ -24,7 +24,7 @@ use super::fusion::{
 use super::image_analysis::region_has_document_like_ink;
 use super::oar::onnx_runtime_library_path;
 use super::ocr_covers::{drop_covered_items, drop_covered_words};
-use super::pdfium::PdfiumTextPage;
+use super::pdfium::{PdfiumTextPage, RedactionsHidden};
 use super::{
     route_ocr_pages, run_ocr_pages, FusedPageMarkdown, FusedPages, HttpModelDownloadError,
     HttpModelDownloader, ModelAcquireError, ModelManifest, ModelStore, ModelStoreError,
@@ -535,7 +535,7 @@ pub fn process_pdf_with_ocr_mem(
         };
         let engine = cached_ocr_engine(&options)?;
         run_and_fuse_ocr_chunks(
-            &renderer,
+            &RedactionsHidden(&renderer),
             engine.as_ref(),
             render_buffer,
             &routed,
@@ -693,7 +693,12 @@ fn filter_supplemental_routes_by_pixels(
     let mut preflight_options = render_options.clone();
     preflight_options.dpi = preflight_options.dpi.min(96.0);
     for chunk in pages.chunks(OCR_PAGE_CHUNK_SIZE) {
-        let rendered = renderer.render_pages(pdf_bytes, chunk, password, &preflight_options)?;
+        let rendered = RedactionsHidden(renderer).render_pages(
+            pdf_bytes,
+            chunk,
+            password,
+            &preflight_options,
+        )?;
         for page in rendered {
             let Some(OcrFusionRoute::SupplementalRegions(regions)) = routes.get_mut(&page.page())
             else {
