@@ -23,6 +23,7 @@ Thumbs.db
 # Test files
 *.pdf
 !tests/fixtures/*.pdf
+!tests/fixtures/visibility/*.pdf
 
 # Build cache
 **/*.rs.bk
