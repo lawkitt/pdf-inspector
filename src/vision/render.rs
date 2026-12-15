@@ -445,13 +445,26 @@ impl RenderedPage {
         self.pixels = Vec::new();
     }
 
-    /// Paints pixels `x0..x1` across and `y0..y1` down in `colour` (its
-    /// luminance on a gray bitmap; opaque on one with alpha), clipped to the
-    /// bitmap. Nothing is painted once the pixels are released.
+    /// Paints pixels `x0..x1` across row `y` in `colour` (its luminance on
+    /// a gray bitmap; opaque on one with alpha), clipped to the bitmap,
+    /// handing `seen` each pixel's column and colour before it is painted
+    /// over.
+    /// Nothing is painted once the pixels are released.
     #[cfg(all(feature = "ocr", not(target_arch = "wasm32")))]
-    pub(crate) fn fill(&mut self, x0: usize, y0: usize, x1: usize, y1: usize, colour: [u8; 3]) {
-        let (x1, y1) = (x1.min(self.width as usize), y1.min(self.height as usize));
-        let size = self.format.bytes_per_pixel();
+    pub(crate) fn fill_row(
+        &mut self,
+        y: usize,
+        x0: usize,
+        x1: usize,
+        colour: [u8; 3],
+        mut seen: impl FnMut(usize, [u8; 3]),
+    ) {
+        if y >= self.height as usize {
+            return;
+        }
+        let x1 = x1.min(self.width as usize);
+        let format = self.format;
+        let size = format.bytes_per_pixel();
         let pixel: &[u8] = match self.format {
             RenderPixelFormat::Gray8 => &[((299 * u32::from(colour[0])
                 + 587 * u32::from(colour[1])
@@ -460,13 +473,20 @@ impl RenderedPage {
             RenderPixelFormat::Rgb8 => &colour,
             RenderPixelFormat::Rgba8 => &[colour[0], colour[1], colour[2], 255],
         };
-        for y in y0..y1 {
-            let row = y * self.stride;
-            for x in x0..x1 {
-                let at = row + x * size;
-                if let Some(target) = self.pixels.get_mut(at..at + size) {
-                    target.copy_from_slice(pixel);
-                }
+        let row = y * self.stride;
+        for x in x0..x1 {
+            let at = row + x * size;
+            if let Some(target) = self.pixels.get_mut(at..at + size) {
+                seen(
+                    x,
+                    match format {
+                        RenderPixelFormat::Gray8 => [target[0]; 3],
+                        RenderPixelFormat::Rgb8 | RenderPixelFormat::Rgba8 => {
+                            [target[0], target[1], target[2]]
+                        }
+                    },
+                );
+                target.copy_from_slice(pixel);
             }
         }
     }
