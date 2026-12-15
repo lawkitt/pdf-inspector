@@ -90,6 +90,29 @@
       "title": "Square annotations, opaque and not"
     },
     {
+      "cases": "2 (/RD)",
+      "file": "cover_square_rd.pdf",
+      "pages": [
+        {
+          "hidden_stretches": 1,
+          "in": [
+            "rdleada",
+            "rdtaila",
+            "rdleadb",
+            "rdwordtop",
+            "rdtailb"
+          ],
+          "invisible_stretches": 0,
+          "needs_ocr": false,
+          "out": [
+            "rdwordbottom"
+          ],
+          "page": 1
+        }
+      ],
+      "title": "Square annotations with top and bottom /RD margins"
+    },
+    {
       "cases": "3",
       "file": "cover_highlight.pdf",
       "pages": [

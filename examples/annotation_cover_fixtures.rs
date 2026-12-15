@@ -395,6 +395,51 @@ fn cover_square() -> Fixture {
     }
 }
 
+/// Case 2, `/RD`: a square's margins are its left, top, right and bottom
+/// differences from `/Rect` (ISO 32000-1, Table 180). Both squares have a
+/// top margin of 0 and a large bottom one, so read as left, bottom, right,
+/// top instead, the first one's box slides off its word and the second's
+/// lands on one. Empty lines keep both boxes clear of the other lines in
+/// either reading.
+fn cover_square_rd() -> Fixture {
+    const REACH: f32 = 40.0;
+    let mut page = Page::new();
+    let square = |rect, rd: [f32; 4]| {
+        annot(
+            "Square",
+            rect,
+            dictionary! { "IC" => nums(&[0.0]), "RD" => nums(&rd) },
+        )
+    };
+    page.next_y();
+    // The /Rect runs from the word down past it: bottom margin 40, top 0.
+    let b = page.line("rdleada", "rdwordbottom", "rdtaila", BLACK_TEXT);
+    let g = grow(b, 1.0);
+    page.annots.push(square(
+        [g[0], g[1] - REACH, g[2], g[3]],
+        [0.0, 0.0, 0.0, REACH],
+    ));
+    page.hidden_case("rdleada", "rdwordbottom", "rdtaila");
+    page.next_y();
+    page.next_y();
+    // The /Rect runs from the word up past it, bottom margin the word's
+    // height and more: the box drawn is above the word, which stays.
+    let b = page.line("rdleadb", "rdwordtop", "rdtailb", BLACK_TEXT);
+    let g = grow(b, 1.0);
+    let height = g[3] - g[1];
+    page.annots.push(square(
+        [g[0], g[1], g[2], g[3] + REACH],
+        [0.0, 0.0, 0.0, height + 2.0],
+    ));
+    page.visible_case(&["rdleadb", "rdwordtop", "rdtailb"]);
+    Fixture {
+        file: "cover_square_rd.pdf",
+        cases: "2 (/RD)",
+        title: "Square annotations with top and bottom /RD margins",
+        pages: vec![page],
+    }
+}
+
 /// Case 3: a `/Highlight` covers words of low contrast with it.
 fn cover_highlight() -> Fixture {
     let mut page = Page::new();
@@ -1173,6 +1218,7 @@ fn main() {
     let fixtures = vec![
         write(|_, _| cover_redact_flags(), &dir),
         write(|_, _| cover_square(), &dir),
+        write(|_, _| cover_square_rd(), &dir),
         write(|_, _| cover_highlight(), &dir),
         write(|doc, _| cover_paint_regressions(doc), &dir),
         write(|_, _| cover_duplicate(), &dir),
