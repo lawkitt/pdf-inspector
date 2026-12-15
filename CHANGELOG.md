@@ -242,6 +242,12 @@ version and date. Earlier releases are described in their
 
 ### Fixed
 
+- Text drawn with a horizontally stretched text matrix (for example
+  `[14.98 0 0 14 ...]` for a 14 pt justified line, as InDesign writes it)
+  keeps its real font size, the em height along the matrix's y axis,
+  instead of the wider axis, so runs of short body lines no longer come out
+  as stray `##` headings; its box keeps the full glyph height
+  (firecrawl/pdf-inspector#688).
 - Content in an optional-content layer that the document's default
   configuration turns off (`/OCProperties /D`: listed in `/OFF`, or not
   listed in `/ON` under `/BaseState /OFF`) is left out of the Markdown and
