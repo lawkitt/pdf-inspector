@@ -629,12 +629,19 @@ fn cover_partial_line() -> Fixture {
     page.annots
         .push(annot("Redact", grow(b, 1.0), dictionary! {}));
     page.hidden_case("partleada", word, "parttaila");
-    // A box over 30% of a word's width (and its full height) leaves it.
+    // A sliver over a quarter of a word's first character (and its full
+    // height), under half of any character, leaves it. (A box over part of
+    // a word takes the characters it holds by half: case 6,
+    // `cover_single_run_token`.)
     let b = page.line("partleadb", "partwordgrazed", "parttailb", BLACK_TEXT);
-    let w = b[2] - b[0];
     page.annots.push(annot(
         "Redact",
-        [b[0] - 2.0, b[1] - 3.0, b[0] + 0.3 * w, b[3] + 3.0],
+        [
+            b[0] - 2.0,
+            b[1] - 3.0,
+            b[0] + 0.25 * text_width("p"),
+            b[3] + 3.0,
+        ],
         dictionary! {},
     ));
     page.visible_case(&["partleadb", "partwordgrazed", "parttailb"]);
@@ -732,6 +739,53 @@ fn cover_joined_token() -> Fixture {
         file: "cover_joined_token.pdf",
         cases: "6",
         title: "Marks over the end of a joined token",
+        pages: vec![page],
+    }
+}
+
+/// Case 6 in one run: `Account:1234` drawn by a single text-showing
+/// operator, a mark over the digits alone (lawkitt/mdoc#1850).
+fn cover_single_run_token() -> Fixture {
+    let mut page = Page::new();
+    let marks: [(&str, &str, &str, &str, Dictionary); 2] = [
+        ("Account:", "1234", "singletaila", "Redact", dictionary! {}),
+        (
+            "Routing:",
+            "5678",
+            "singletailb",
+            "Highlight",
+            dictionary! { "C" => nums(&[0.0, 0.0, 0.0]) },
+        ),
+    ];
+    for (lead, digits, tail, subtype, extra) in marks {
+        let y = page.next_y();
+        let token = format!("{lead}{digits}");
+        let x_digits = LEFT + text_width(lead);
+        let x_tail = LEFT + text_width(&token) + GAP;
+        page.run(LEFT, y, &token, BLACK_TEXT);
+        page.run(x_tail, y, tail, BLACK_TEXT);
+        let b = grow(
+            [
+                x_digits,
+                y - 0.25 * SIZE,
+                x_digits + text_width(digits),
+                y + SIZE,
+            ],
+            1.0,
+        );
+        let mut extra = extra;
+        if subtype == "Highlight" {
+            extra.set("QuadPoints", quad(b));
+        }
+        page.annots.push(annot(subtype, b, extra));
+        page.expect_in(&[&lead.to_lowercase().replace(':', ""), tail]);
+        page.expected_out.push(digits.into());
+        page.hidden += 1;
+    }
+    Fixture {
+        file: "cover_single_run_token.pdf",
+        cases: "6",
+        title: "Marks over the end of a token in one run",
         pages: vec![page],
     }
 }
@@ -1275,6 +1329,7 @@ fn main() {
         write(|_, _| cover_duplicate(), &dir),
         write(|_, _| cover_partial_line(), &dir),
         write(|_, _| cover_joined_token(), &dir),
+        write(|_, _| cover_single_run_token(), &dir),
         write(|doc, _| invisible_ocr_layer(doc), &dir),
         write(|doc, _| invisible_ocr_unmatched(doc), &dir),
         write(|_, _| invisible_blank_page(), &dir),

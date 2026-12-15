@@ -277,6 +277,29 @@
       "title": "Marks over the end of a joined token"
     },
     {
+      "cases": "6",
+      "file": "cover_single_run_token.pdf",
+      "pages": [
+        {
+          "hidden_stretches": 2,
+          "in": [
+            "account",
+            "singletaila",
+            "routing",
+            "singletailb"
+          ],
+          "invisible_stretches": 0,
+          "needs_ocr": false,
+          "out": [
+            "1234",
+            "5678"
+          ],
+          "page": 1
+        }
+      ],
+      "title": "Marks over the end of a token in one run"
+    },
+    {
       "cases": "7",
       "file": "invisible_ocr_layer.pdf",
       "pages": [
