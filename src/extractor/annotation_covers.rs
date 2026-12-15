@@ -340,6 +340,25 @@ impl PageCovers {
         })
     }
 
+    /// The boxes, in the page's user space, of the marks that hide what lies
+    /// under them: every box of a mark that hides any text, and a
+    /// highlight's box when the ink under it, which `ink` gives for the box,
+    /// is within [`COVER_CONTRAST`] of its colour. A box that is not finite
+    /// cannot be placed and is left out: no word is ever found under it
+    /// either ([`Self::covers_ocr_word_in`]).
+    #[cfg(all(feature = "ocr", not(target_arch = "wasm32")))]
+    pub(crate) fn hiding_boxes(&self, mut ink: impl FnMut([f32; 4]) -> [u8; 3]) -> Vec<[f32; 4]> {
+        self.covers
+            .iter()
+            .filter(|cover| cover.area.iter().all(|v| v.is_finite()))
+            .filter(|cover| match cover.hides {
+                Hides::All => true,
+                Hides::LowContrast(mark) => contrast(ink(cover.area), mark) < COVER_CONTRAST,
+            })
+            .map(|cover| cover.area)
+            .collect()
+    }
+
     /// Marks for tests elsewhere in the crate: each box hides any text
     /// (`None`), or text of low contrast with the given highlight colour.
     #[cfg(all(test, feature = "ocr", not(target_arch = "wasm32")))]

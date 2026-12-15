@@ -685,6 +685,57 @@ fn cover_partial_line() -> Fixture {
     }
 }
 
+/// Case 6 for OCR: a mark over the end of a token, `Account:1234` shown as
+/// two runs with nothing between them and the mark on `1234` alone, and a
+/// dark highlight the same way over `5678` in `Routing:5678`. Native
+/// extraction judges each run alone and leaves the digits out; OCR reads
+/// each line's token as one word, of which the mark holds under half
+/// (lawkitt/mdoc#1850).
+fn cover_joined_token() -> Fixture {
+    let mut page = Page::new();
+    let marks: [(&str, &str, &str, &str, Dictionary); 2] = [
+        ("Account:", "1234", "joinedtaila", "Redact", dictionary! {}),
+        (
+            "Routing:",
+            "5678",
+            "joinedtailb",
+            "Highlight",
+            dictionary! { "C" => nums(&[0.0, 0.0, 0.0]) },
+        ),
+    ];
+    for (lead, digits, tail, subtype, extra) in marks {
+        let y = page.next_y();
+        let x_digits = LEFT + text_width(lead);
+        let x_tail = x_digits + text_width(digits) + GAP;
+        page.run(LEFT, y, lead, BLACK_TEXT);
+        page.run(x_digits, y, digits, BLACK_TEXT);
+        page.run(x_tail, y, tail, BLACK_TEXT);
+        let b = grow(
+            [
+                x_digits,
+                y - 0.25 * SIZE,
+                x_digits + text_width(digits),
+                y + SIZE,
+            ],
+            1.0,
+        );
+        let mut extra = extra;
+        if subtype == "Highlight" {
+            extra.set("QuadPoints", quad(b));
+        }
+        page.annots.push(annot(subtype, b, extra));
+        page.expect_in(&[&lead.to_lowercase().replace(':', ""), tail]);
+        page.expected_out.push(digits.into());
+        page.hidden += 1;
+    }
+    Fixture {
+        file: "cover_joined_token.pdf",
+        cases: "6",
+        title: "Marks over the end of a joined token",
+        pages: vec![page],
+    }
+}
+
 /// Dots per inch of the drawn scan.
 const SCAN_DPI: f32 = 200.0;
 
@@ -1223,6 +1274,7 @@ fn main() {
         write(|doc, _| cover_paint_regressions(doc), &dir),
         write(|_, _| cover_duplicate(), &dir),
         write(|_, _| cover_partial_line(), &dir),
+        write(|_, _| cover_joined_token(), &dir),
         write(|doc, _| invisible_ocr_layer(doc), &dir),
         write(|doc, _| invisible_ocr_unmatched(doc), &dir),
         write(|_, _| invisible_blank_page(), &dir),

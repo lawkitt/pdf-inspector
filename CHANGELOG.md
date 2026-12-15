@@ -93,7 +93,12 @@ version and date. Earlier releases are described in their
   it within contrast 3 of the ink the render shows under it. A recovered
   word is split around the characters under a mark, at the edges PDFium
   measured, and what OCR reads in a covered form widget leaves too,
-  whatever field holds its value (lawkitt/mdoc#1563).
+  whatever field holds its value (lawkitt/mdoc#1563). Before recognition,
+  the pipeline paints each such mark's box over in the render, in the
+  colour of the paper under it, so OCR never reads a covered word even
+  when it joins it to an uncovered one in one token (`Account:1234` under
+  a mark on `1234` alone); a box with print under it counts as hidden
+  text, boxes that touch once (lawkitt/mdoc#1850).
 - Per-page Markdown extraction and the OCR pipeline report the annotations
   that carry text (`annotations`, a list of `PdfAnnotation`): sticky notes,
   FreeText boxes and text markup with a comment, each with its page, kind,
