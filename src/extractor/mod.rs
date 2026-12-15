@@ -154,12 +154,9 @@ pub(crate) fn annotation_covers_by_page(
         .map(|&(page, id)| (page, PageCovers::read(doc, id, page, &layers)))
         .filter(|(_, covers)| !covers.is_empty())
         .collect();
-    if !by_page.is_empty() {
-        let page_numbers: HashMap<ObjectId, u32> =
-            pages.iter().map(|&(page, id)| (id, page)).collect();
-        let (fields, _) = links::extract_form_fields_and_off(doc, &page_numbers);
-        for (page, covers) in &mut by_page {
-            covers.cover_fields(fields.iter().filter(|field| field.page == *page));
+    for &(page, id) in &pages {
+        if let Some(covers) = by_page.get_mut(&page) {
+            covers.cover_widgets(doc, id);
         }
     }
     by_page
