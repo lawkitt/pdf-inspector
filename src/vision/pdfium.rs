@@ -84,6 +84,9 @@ pub(crate) struct PdfiumTextPage {
     pub(crate) page_width: f32,
     pub(crate) page_height: f32,
     pub(crate) items: Vec<TextItem>,
+    /// Per item of `items`, the left and right edges of each of its
+    /// characters in the page's user space.
+    pub(crate) char_spans: Vec<Vec<[f32; 2]>>,
 }
 
 impl PdfiumRenderer {
@@ -162,11 +165,13 @@ impl PdfiumRenderer {
                     continue;
                 }
             };
+            let (items, char_spans) = text_chars_to_items(text.chars(), page_number);
             recovered.push(PdfiumTextPage {
                 page: page_number,
                 page_width: page_size.width,
                 page_height: page_size.height,
-                items: text_chars_to_items(text.chars(), page_number),
+                items,
+                char_spans,
             });
         }
         Ok(recovered)
@@ -271,7 +276,9 @@ impl PdfiumRenderer {
     }
 }
 
-fn text_chars_to_items(chars: &[PageChar], page: u32) -> Vec<TextItem> {
+/// The words of `chars`, cut at whitespace, with the left and right edges
+/// of each word's characters.
+fn text_chars_to_items(chars: &[PageChar], page: u32) -> (Vec<TextItem>, Vec<Vec<[f32; 2]>>) {
     #[derive(Debug, Clone, Copy)]
     struct Bounds {
         left: f64,
@@ -280,7 +287,14 @@ fn text_chars_to_items(chars: &[PageChar], page: u32) -> Vec<TextItem> {
         top: f64,
     }
 
-    fn flush(items: &mut Vec<TextItem>, text: &mut String, bounds: &mut Option<Bounds>, page: u32) {
+    fn flush(
+        items: &mut Vec<(TextItem, Vec<[f32; 2]>)>,
+        text: &mut String,
+        spans: &mut Vec<[f32; 2]>,
+        bounds: &mut Option<Bounds>,
+        page: u32,
+    ) {
+        let spans = std::mem::take(spans);
         let Some(bounds) = bounds.take() else {
             text.clear();
             return;
@@ -302,46 +316,50 @@ fn text_chars_to_items(chars: &[PageChar], page: u32) -> Vec<TextItem> {
             text.clear();
             return;
         }
-        items.push(TextItem {
-            text: std::mem::take(text),
-            x,
-            y,
-            width,
-            height,
-            font: "PDFium native text".to_string(),
-            font_tag: String::new(),
-            legacy_symbol_rewrite: false,
-            font_size: height.max(1.0),
-            page,
-            is_bold: false,
-            is_italic: false,
-            font_weight: None,
-            bold_source: None,
-            fixed_pitch: None,
-            fill_color: None,
-            stroke_color: None,
-            render_mode: None,
-            is_underline: false,
-            is_strikeout: false,
-            layout_strikeout: false,
-            rotation: 0.0,
-            advance_known: true,
-            item_type: ItemType::Text,
-            mcid: None,
-            baseline_shift: 0.0,
-        });
+        items.push((
+            TextItem {
+                text: std::mem::take(text),
+                x,
+                y,
+                width,
+                height,
+                font: "PDFium native text".to_string(),
+                font_tag: String::new(),
+                legacy_symbol_rewrite: false,
+                font_size: height.max(1.0),
+                page,
+                is_bold: false,
+                is_italic: false,
+                font_weight: None,
+                bold_source: None,
+                fixed_pitch: None,
+                fill_color: None,
+                stroke_color: None,
+                render_mode: None,
+                is_underline: false,
+                is_strikeout: false,
+                layout_strikeout: false,
+                rotation: 0.0,
+                advance_known: true,
+                item_type: ItemType::Text,
+                mcid: None,
+                baseline_shift: 0.0,
+            },
+            spans,
+        ));
     }
 
     let mut items = Vec::new();
     let mut text = String::new();
+    let mut spans = Vec::new();
     let mut bounds: Option<Bounds> = None;
     for character in chars {
         let Some(value) = character.unicode else {
-            flush(&mut items, &mut text, &mut bounds, page);
+            flush(&mut items, &mut text, &mut spans, &mut bounds, page);
             continue;
         };
         if value.is_whitespace() {
-            flush(&mut items, &mut text, &mut bounds, page);
+            flush(&mut items, &mut text, &mut spans, &mut bounds, page);
             continue;
         }
 
@@ -353,10 +371,11 @@ fn text_chars_to_items(chars: &[PageChar], page: u32) -> Vec<TextItem> {
             || rect.width() <= 0.0
             || rect.height() <= 0.0
         {
-            flush(&mut items, &mut text, &mut bounds, page);
+            flush(&mut items, &mut text, &mut spans, &mut bounds, page);
             continue;
         }
         text.push(value);
+        spans.push([rect.left as f32, rect.right as f32]);
         bounds = Some(match bounds {
             Some(bounds) => Bounds {
                 left: bounds.left.min(rect.left),
@@ -372,15 +391,15 @@ fn text_chars_to_items(chars: &[PageChar], page: u32) -> Vec<TextItem> {
             },
         });
     }
-    flush(&mut items, &mut text, &mut bounds, page);
-    items.sort_by(|first, second| {
+    flush(&mut items, &mut text, &mut spans, &mut bounds, page);
+    items.sort_by(|(first, _), (second, _)| {
         first
             .page
             .cmp(&second.page)
             .then(second.y.total_cmp(&first.y))
             .then(first.x.total_cmp(&second.x))
     });
-    items
+    items.into_iter().unzip()
 }
 
 impl PageRenderer for PdfiumRenderer {
@@ -521,7 +540,7 @@ mod tests {
             page_char('B', PageRect::new(20.0, 0.0, 28.0, 10.0)),
         ];
 
-        let items = text_chars_to_items(&chars, 1);
+        let (items, spans) = text_chars_to_items(&chars, 1);
 
         assert_eq!(
             items
@@ -530,6 +549,22 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["A", "B"]
         );
+        assert_eq!(spans, [[[0.0, 8.0]], [[20.0, 28.0]]]);
+    }
+
+    #[test]
+    fn each_character_s_edges_come_with_its_word() {
+        let chars = [
+            page_char('W', PageRect::new(0.0, 0.0, 40.0, 10.0)),
+            page_char('i', PageRect::new(40.0, 0.0, 44.0, 10.0)),
+            page_char(' ', PageRect::new(44.0, 0.0, 48.0, 10.0)),
+            page_char('l', PageRect::new(48.0, 20.0, 51.0, 30.0)),
+        ];
+        let (items, spans) = text_chars_to_items(&chars, 1);
+        // Sorted top down, each word's edges with it.
+        let texts: Vec<_> = items.iter().map(|item| item.text.as_str()).collect();
+        assert_eq!(texts, ["l", "Wi"]);
+        assert_eq!(spans, [vec![[48.0, 51.0]], vec![[0.0, 40.0], [40.0, 44.0]]]);
     }
 
     #[test]
@@ -540,6 +575,6 @@ mod tests {
             PageRect::new(left, 0.0, left + 1.0e30, 10.0),
         )];
 
-        assert!(text_chars_to_items(&chars, 1).is_empty());
+        assert!(text_chars_to_items(&chars, 1).0.is_empty());
     }
 }
