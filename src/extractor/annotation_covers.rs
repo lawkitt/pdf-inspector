@@ -97,9 +97,17 @@
 //! a redaction. A page whose text is only such a layer over a picture, or
 //! nothing at all, goes to OCR. The native text PDFium recovers for a page
 //! sent to OCR as garbled or vector text is not used on a page that left
-//! hidden text out. Neither that recovered text nor OCR of the rendered page
-//! is filtered by these marks yet: a render-mode-3 word under a redaction on
-//! a page with no other hidden text can come back through either.
+//! hidden text out.
+//!
+//! On a page that did not, a render-mode-3 word under a redaction would come
+//! back through that recovered text, or through OCR of the rendered page:
+//! the OCR render leaves highlights out with the other comments, and an
+//! unapplied redaction without an appearance draws nothing. So the OCR
+//! pipeline judges what PDFium recovers and what OCR reads by the same marks
+//! ([`PageCovers::covers_ocr_word`]): a word covered by half its box leaves,
+//! and is counted as hidden text (`vision::ocr_covers`). A highlight hides a
+//! recognised word when it is within contrast 3 of black, since OCR gives no
+//! colour.
 
 use lopdf::{Dictionary, Document, Object, ObjectId};
 
@@ -242,6 +250,50 @@ impl PageCovers {
         self.covers.iter().any(|cover| {
             hides_ink(cover.hides, item) && overlap(cover.area, field) >= WORD_FRACTION * area
         })
+    }
+
+    /// Whether a mark covers a word OCR read from the rendered page, `word`
+    /// its box in the page's user space: one box of a mark that hides black
+    /// ink (the colour of the scan's print is not known) holds at least
+    /// [`WORD_FRACTION`] of it. A word with no area is covered when such a
+    /// box holds its centre, as no share of it can be measured; one that is
+    /// not finite cannot be placed, and is covered when the page has any
+    /// mark.
+    #[cfg(all(feature = "ocr", not(target_arch = "wasm32")))]
+    pub(crate) fn covers_ocr_word(&self, word: [f32; 4]) -> bool {
+        if !word.iter().all(|v| v.is_finite()) {
+            return !self.covers.is_empty();
+        }
+        let [x0, y0, x1, y1] = word;
+        let area = (x1 - x0) * (y1 - y0);
+        self.covers.iter().any(|cover| {
+            if let Hides::LowContrast(mark) = cover.hides {
+                if contrast(BLACK, mark) >= COVER_CONTRAST {
+                    return false;
+                }
+            }
+            if area > 0.0 {
+                return overlap(cover.area, word) >= WORD_FRACTION * area;
+            }
+            let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+            let [a0, b0, a1, b1] = cover.area;
+            (a0..=a1).contains(&cx) && (b0..=b1).contains(&cy)
+        })
+    }
+
+    /// Marks for tests elsewhere in the crate: each box hides any text
+    /// (`None`), or text of low contrast with the given highlight colour.
+    #[cfg(all(test, feature = "ocr", not(target_arch = "wasm32")))]
+    pub(crate) fn for_test(marks: &[([f32; 4], Option<[u8; 3]>)]) -> PageCovers {
+        PageCovers {
+            covers: marks
+                .iter()
+                .map(|&(area, colour)| Cover {
+                    area,
+                    hides: colour.map_or(Hides::All, Hides::LowContrast),
+                })
+                .collect(),
+        }
     }
 
     /// Whether the page has no covering mark.
@@ -518,6 +570,9 @@ fn inset(doc: &Document, dict: &Dictionary, r: [f32; 4]) -> Option<[f32; 4]> {
     }
 }
 
+/// The ink a run paints with when its colour is not known.
+const BLACK: [u8; 3] = [0, 0, 0];
+
 /// The area two boxes share.
 fn overlap(a: [f32; 4], b: [f32; 4]) -> f32 {
     let w = a[2].min(b[2]) - a[0].max(b[0]);
@@ -534,7 +589,6 @@ fn hides_ink(hides: Hides, item: &TextItem) -> bool {
     let Hides::LowContrast(mark) = hides else {
         return true;
     };
-    const BLACK: [u8; 3] = [0, 0, 0];
     let fill = item.fill_color.unwrap_or(BLACK);
     let stroke = item.stroke_color.unwrap_or(BLACK);
     let low = |ink: [u8; 3]| contrast(ink, mark) < COVER_CONTRAST;
@@ -702,6 +756,32 @@ mod tests {
                 .map(|&(area, hides)| Cover { area, hides })
                 .collect(),
         }
+    }
+
+    #[test]
+    #[cfg(all(feature = "ocr", not(target_arch = "wasm32")))]
+    fn an_ocr_word_is_covered_by_half_its_area_under_a_mark_that_hides_black() {
+        let word = [100.0, 100.0, 140.0, 110.0];
+        let redact = |area| covers(&[(area, Hides::All)]);
+        assert!(redact([100.0, 100.0, 120.0, 110.0]).covers_ocr_word(word));
+        assert!(!redact([100.0, 100.0, 119.0, 110.0]).covers_ocr_word(word));
+        assert!(!redact([200.0, 100.0, 240.0, 110.0]).covers_ocr_word(word));
+        let highlight = |rgb| covers(&[([90.0, 95.0, 150.0, 115.0], Hides::LowContrast(rgb))]);
+        assert!(highlight([0, 0, 0]).covers_ocr_word(word));
+        assert!(highlight([0, 0, 128]).covers_ocr_word(word));
+        assert!(!highlight([255, 255, 0]).covers_ocr_word(word));
+        assert!(!PageCovers::default().covers_ocr_word(word));
+        assert!(PageCovers::whole_page().covers_ocr_word(word));
+    }
+
+    #[test]
+    #[cfg(all(feature = "ocr", not(target_arch = "wasm32")))]
+    fn an_ocr_word_without_area_is_judged_by_its_centre() {
+        let mark = covers(&[([100.0, 100.0, 120.0, 110.0], Hides::All)]);
+        assert!(mark.covers_ocr_word([110.0, 105.0, 110.0, 105.0]));
+        assert!(!mark.covers_ocr_word([130.0, 105.0, 130.0, 105.0]));
+        assert!(mark.covers_ocr_word([f32::NAN, 0.0, 1.0, 1.0]));
+        assert!(!PageCovers::default().covers_ocr_word([f32::NAN, 0.0, 1.0, 1.0]));
     }
 
     fn split(covers: &PageCovers, items: Vec<TextItem>) -> (Vec<TextItem>, Vec<bool>) {

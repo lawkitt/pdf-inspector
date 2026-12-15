@@ -401,3 +401,228 @@ fn a_clean_scan_keeps_the_native_pages_structure() {
     };
     assert_eq!(blocks(&scanned.markdown), blocks(&native.markdown));
 }
+
+/// The words of `text`, with `I` read as `l`: the fixtures' words are
+/// lower case, and the models read their `l` either way.
+#[cfg(all(feature = "ocr", feature = "render-pdfium"))]
+fn words_of(text: &str) -> Vec<String> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(|word| word.replace('I', "l"))
+        .collect()
+}
+
+/// The words OCR read on every page, `retain_recognition` on.
+#[cfg(all(feature = "ocr", feature = "render-pdfium"))]
+fn recognized_words(result: &pdf_inspector::vision::OcrPdfResult) -> Vec<String> {
+    result
+        .recognition
+        .iter()
+        .flat_map(|page| &page.spans)
+        .flat_map(|span| words_of(&span.text))
+        .collect()
+}
+
+/// #1563: a dark highlight, which the OCR render leaves out, and an
+/// unapplied redaction, which draws nothing, cover their words: OCR's
+/// reading of them leaves the Markdown and is counted as hidden, as native
+/// extraction counts it, and the words beside them stay.
+#[cfg(all(feature = "ocr", feature = "render-pdfium"))]
+#[test]
+fn ocr_leaves_out_words_under_a_covering_annotation() {
+    let Some(model_directory) = std::env::var_os(MODEL_DIRECTORY_ENV) else {
+        eprintln!("skipping OCR runtime test because {MODEL_DIRECTORY_ENV} is not set");
+        return;
+    };
+    let Some(_renderer) = load_renderer() else {
+        return;
+    };
+
+    for (fixture, covered, kept, stretches) in [
+        (
+            "cover_highlight",
+            &["hlwordblack", "hlwordnavy", "hlwordquad"][..],
+            &["hlwordyellow", "hlwordhidden", "hlleada", "hlleadc"][..],
+            3,
+        ),
+        (
+            "cover_redact_flags",
+            &["redwordzero", "redwordhidden", "redwordquads"][..],
+            &["redleada", "redtailh"][..],
+            8,
+        ),
+        (
+            "cover_rotated_page",
+            &["rotword"][..],
+            &["rotwordseen"][..],
+            1,
+        ),
+        (
+            "cover_cropbox_rotate",
+            &["cropword"][..],
+            &["cropwordseen"][..],
+            2,
+        ),
+    ] {
+        let result = force_ocr(
+            &format!("tests/fixtures/visibility/{fixture}.pdf"),
+            &model_directory,
+        );
+        eprintln!("{fixture}:\n{}", result.markdown);
+        let shown = words_of(&result.markdown);
+        let read = recognized_words(&result);
+        for word in covered {
+            assert!(!shown.iter().any(|w| w == word), "{fixture}: {word} shown");
+            assert!(!read.iter().any(|w| w == word), "{fixture}: {word} kept");
+        }
+        for word in kept {
+            assert!(shown.iter().any(|w| w == word), "{fixture}: {word} lost");
+        }
+        assert_eq!(
+            result.hidden_text_by_page,
+            vec![pdf_inspector::PageHiddenText { page: 1, stretches }],
+            "{fixture}"
+        );
+    }
+}
+
+/// #1563: an unapplied redaction over one word of an invisible OCR layer on
+/// a scan. The scan still draws the word and PDFium still reads it, but
+/// neither OCR nor the text layer brings it back in Auto mode.
+#[cfg(all(feature = "ocr", feature = "render-pdfium"))]
+#[test]
+fn a_redacted_word_of_an_ocr_layer_stays_out_in_auto_mode() {
+    use lopdf::{dictionary, Document, Object};
+
+    let Some(model_directory) = std::env::var_os(MODEL_DIRECTORY_ENV) else {
+        eprintln!("skipping OCR runtime test because {MODEL_DIRECTORY_ENV} is not set");
+        return;
+    };
+    let Some(_renderer) = load_renderer() else {
+        return;
+    };
+
+    // The fixture's third line, "ocrlayerthree", sits on the baseline at
+    // y 640 in 20 pt type from x 72 (`examples/annotation_cover_fixtures.rs`).
+    let mut doc = Document::load_mem(
+        &std::fs::read("tests/fixtures/visibility/invisible_ocr_layer.pdf").unwrap(),
+    )
+    .unwrap();
+    let redact = doc.add_object(dictionary! {
+        "Type" => "Annot",
+        "Subtype" => "Redact",
+        "Rect" => vec![60.into(), 632.into(), 340.into(), 664.into()],
+    });
+    let page = *doc.get_pages().get(&1).unwrap();
+    doc.get_object_mut(page)
+        .and_then(Object::as_dict_mut)
+        .unwrap()
+        .set("Annots", vec![Object::Reference(redact)]);
+    let mut bytes = Vec::new();
+    doc.save_to(&mut bytes).unwrap();
+
+    let ocr = OcrOptions::new()
+        .mode(OcrMode::Auto)
+        .model_directory(&model_directory)
+        .model_downloads(ModelDownloadPolicy::Offline);
+    let options = OcrPdfOptions {
+        model_manifest: test_manifest(),
+        retain_recognition: true,
+        ..OcrPdfOptions::new().ocr(ocr)
+    };
+    let result = process_pdf_with_ocr_mem(&bytes, options).unwrap();
+    eprintln!("{}", result.markdown);
+
+    let shown = words_of(&result.markdown);
+    assert!(!shown.iter().any(|word| word.contains("three")));
+    assert!(!recognized_words(&result)
+        .iter()
+        .any(|word| word.contains("three")));
+    for word in ["ocrlayerone", "ocrlayertwo", "ocrlayerseven"] {
+        assert!(shown.iter().any(|w| w == word), "{word} lost");
+    }
+    assert_eq!(
+        result.hidden_text_by_page,
+        vec![pdf_inspector::PageHiddenText {
+            page: 1,
+            stretches: 1
+        }]
+    );
+}
+
+/// #1563: a render-mode-3 word under an unapplied redaction, on a page Auto
+/// mode recovers from PDFium's text layer before OCR. Native extraction
+/// leaves the word out as invisible text, so the page is still recovered;
+/// PDFium reads the word, and the redaction keeps it out of the recovery.
+#[cfg(all(feature = "ocr", feature = "render-pdfium"))]
+#[test]
+fn native_recovery_leaves_out_a_redacted_word() {
+    use lopdf::{dictionary, Document, Object, Stream};
+
+    let Some(_renderer) = load_renderer() else {
+        return;
+    };
+
+    let mut doc =
+        Document::load_mem(&std::fs::read("tests/fixtures/shinagawa_identity_h.pdf").unwrap())
+            .unwrap();
+    let page = *doc.get_pages().get(&1).unwrap();
+    let font = doc.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type1",
+        "BaseFont" => "Helvetica",
+    });
+    let mut resources = doc
+        .get_page_resources(page)
+        .unwrap()
+        .0
+        .cloned()
+        .unwrap_or_default();
+    let mut fonts = match resources.get(b"Font") {
+        Ok(Object::Reference(id)) => doc.get_dictionary(*id).unwrap().clone(),
+        Ok(Object::Dictionary(fonts)) => fonts.clone(),
+        _ => lopdf::Dictionary::new(),
+    };
+    fonts.set("ZzRedacted", Object::Reference(font));
+    resources.set("Font", Object::Dictionary(fonts));
+    let layer = doc.add_object(Stream::new(
+        dictionary! {},
+        b"BT /ZzRedacted 10 Tf 3 Tr 40 10 Td (zzredactedword) Tj ET".to_vec(),
+    ));
+    let redact = doc.add_object(dictionary! {
+        "Type" => "Annot",
+        "Subtype" => "Redact",
+        "Rect" => vec![36.into(), 6.into(), 130.into(), 22.into()],
+    });
+    let dict = doc
+        .get_object_mut(page)
+        .and_then(Object::as_dict_mut)
+        .unwrap();
+    let mut contents = match dict.get(b"Contents").unwrap().clone() {
+        Object::Array(contents) => contents,
+        single => vec![single],
+    };
+    contents.push(Object::Reference(layer));
+    dict.set("Contents", contents);
+    dict.set("Resources", resources);
+    dict.set("Annots", vec![Object::Reference(redact)]);
+    let mut bytes = Vec::new();
+    doc.save_to(&mut bytes).unwrap();
+
+    let ocr = OcrOptions::new()
+        .mode(OcrMode::Auto)
+        .model_directory("/models/must-not-be-read")
+        .model_downloads(ModelDownloadPolicy::Offline);
+    let result = process_pdf_with_ocr_mem(&bytes, OcrPdfOptions::new().ocr(ocr)).unwrap();
+
+    assert_eq!(result.pages[0].provenance.source, PageContentSource::Native);
+    assert!(result.markdown.contains("羽田空港新飛行経路"));
+    assert!(!result.markdown.contains("zzredacted"));
+    assert_eq!(
+        result.hidden_text_by_page,
+        vec![pdf_inspector::PageHiddenText {
+            page: 1,
+            stretches: 1
+        }]
+    );
+}

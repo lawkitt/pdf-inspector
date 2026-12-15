@@ -133,6 +133,26 @@ impl PositionOptions {
 }
 use links::extract_page_links;
 pub(crate) use links::form_field_names_by_page;
+
+#[cfg(all(feature = "ocr", not(target_arch = "wasm32")))]
+pub(crate) use annotation_covers::PageCovers;
+
+/// The covering marks (see `annotation_covers`) of each of `pages`, given
+/// as 1-indexed page number and page object, that has any: what the OCR
+/// pipeline must keep out of the text it reads from the rendered page and
+/// from PDFium's text layer, as native extraction keeps it out.
+#[cfg(all(feature = "ocr", not(target_arch = "wasm32")))]
+pub(crate) fn annotation_covers_by_page(
+    doc: &Document,
+    pages: impl IntoIterator<Item = (u32, ObjectId)>,
+) -> std::collections::BTreeMap<u32, PageCovers> {
+    let layers = OffLayers::read(doc);
+    pages
+        .into_iter()
+        .map(|(page, id)| (page, PageCovers::read(doc, id, page, &layers)))
+        .filter(|(_, covers)| !covers.is_empty())
+        .collect()
+}
 pub(crate) use page_box::{visible_page_box, PageBox};
 
 // Re-export public types so existing `crate::extractor::X` paths keep working.

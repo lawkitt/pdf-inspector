@@ -244,7 +244,9 @@ pub struct PageRepeatedLines {
 /// its flags, an opaque filled `/Square` whatever its colour, and a
 /// `/Highlight` too dark to read the text through. A word is covered when
 /// one of the mark's boxes holds at least half of it; a run partly covered
-/// loses only the covered words.
+/// loses only the covered words. With the `ocr` feature, words OCR reads or
+/// PDFium recovers under such a mark leave the same way and are counted
+/// here too.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PageHiddenText {
     /// 1-indexed page number.
@@ -816,6 +818,11 @@ pub(crate) struct InternalPagesExtraction {
     pub(crate) page_count: u32,
     #[cfg(all(feature = "ocr", not(target_arch = "wasm32")))]
     pub(crate) supplemental_ocr_regions: BTreeMap<u32, Vec<PdfRect>>,
+    /// The requested pages' covering annotation marks, by 1-indexed page,
+    /// for pages that have any; read only for the OCR pipeline (when OCR
+    /// candidates are preserved), otherwise empty.
+    #[cfg(all(feature = "ocr", not(target_arch = "wasm32")))]
+    pub(crate) annotation_covers: BTreeMap<u32, extractor::PageCovers>,
     /// The document written back out for the renderer when form XObjects
     /// were repaired at load (see `form_bbox_repair`); `None` when the
     /// original bytes render as loaded.
@@ -1261,6 +1268,18 @@ fn extract_pages_markdown_mem_impl(
         page_count,
         #[cfg(all(feature = "ocr", not(target_arch = "wasm32")))]
         supplemental_ocr_regions,
+        #[cfg(all(feature = "ocr", not(target_arch = "wasm32")))]
+        annotation_covers: if preserve_ocr_candidates {
+            extractor::annotation_covers_by_page(
+                &doc,
+                pages_slice
+                    .iter()
+                    .filter_map(|page| page.checked_add(1))
+                    .filter_map(|page| Some((page, *lopdf_pages.get(&page)?))),
+            )
+        } else {
+            BTreeMap::new()
+        },
         // A renderer reading the original bytes would clip a repaired form
         // to nothing, so the OCR pipeline renders the repaired document.
         #[cfg(all(feature = "ocr", not(target_arch = "wasm32")))]
