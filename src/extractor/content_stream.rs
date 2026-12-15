@@ -3022,12 +3022,27 @@ pub(crate) fn extract_page_text_items_with_options(
     // left out and counted the same way, `include_invisible` or not: no
     // reader shows them, and they are no scan's text layer.
     paint_log.finish();
+    // Words under an annotation that covers them (an unapplied redaction,
+    // an opaque square, a dark highlight; see `annotation_covers`) are left
+    // out and counted the same way, `include_invisible` or not. Runs partly
+    // covered are split first, so the words beside the mark stay.
+    let covers =
+        super::annotation_covers::PageCovers::read(doc, page_id, page_num, paint_log.layers());
+    let covered = super::annotation_covers::split_covered_words(
+        &covers,
+        &mut items,
+        &mut item_clips,
+        &mut replaced_text,
+        &mut item_coverage,
+        &mut item_runs,
+    );
     let hidden_text = drop_hidden_runs(
         &mut items,
         &mut item_clips,
         &mut replaced_text,
         &mut item_coverage,
         &item_runs,
+        &covered,
         &paint_log,
         include_invisible,
     );

@@ -1,0 +1,427 @@
+{
+  "about": "Per page: words its Markdown holds (in) and must not hold (out), stretches of hidden and invisible text it counts, and whether it needs OCR. A word in both a page's covered and uncovered text is listed in only.",
+  "fixtures": [
+    {
+      "cases": "1",
+      "file": "cover_redact_flags.pdf",
+      "pages": [
+        {
+          "hidden_stretches": 8,
+          "in": [
+            "redleada",
+            "redtaila",
+            "redleadb",
+            "redtailb",
+            "redleadc",
+            "redtailc",
+            "redleadd",
+            "redtaild",
+            "redleade",
+            "redtaile",
+            "redleadf",
+            "redtailf",
+            "redleadg",
+            "redtailg",
+            "redleadh",
+            "redtailh"
+          ],
+          "invisible_stretches": 0,
+          "needs_ocr": false,
+          "out": [
+            "redwordzero",
+            "redwordhidden",
+            "redwordnoview",
+            "redwordprint",
+            "redwordallflags",
+            "redwordblackic",
+            "redwordquads",
+            "redwordappearance"
+          ],
+          "page": 1
+        }
+      ],
+      "title": "Redaction annotations with various flags"
+    },
+    {
+      "cases": "2",
+      "file": "cover_square.pdf",
+      "pages": [
+        {
+          "hidden_stretches": 6,
+          "in": [
+            "sqleada",
+            "sqtaila",
+            "sqleadb",
+            "sqtailb",
+            "sqleadc",
+            "sqtailc",
+            "sqleadd",
+            "sqtaild",
+            "sqleade",
+            "sqtaile",
+            "sqleadf",
+            "sqtailf",
+            "sqleadg",
+            "sqwordhalf",
+            "sqtailg",
+            "sqleadh",
+            "sqwordoutline",
+            "sqtailh",
+            "sqleadi",
+            "sqwordhidden",
+            "sqtaili",
+            "sqleadj",
+            "sqwordnoview",
+            "sqtailj"
+          ],
+          "invisible_stretches": 0,
+          "needs_ocr": false,
+          "out": [
+            "sqwordblack",
+            "sqwordwhite",
+            "sqwordred",
+            "sqwordgray",
+            "sqwordprint",
+            "sqwordcmyk"
+          ],
+          "page": 1
+        }
+      ],
+      "title": "Square annotations, opaque and not"
+    },
+    {
+      "cases": "3",
+      "file": "cover_highlight.pdf",
+      "pages": [
+        {
+          "hidden_stretches": 3,
+          "in": [
+            "hlleada",
+            "hltaila",
+            "hlleadb",
+            "hltailb",
+            "hlleadc",
+            "hltailc",
+            "hlleadd",
+            "hlwordrectonly",
+            "hltaild",
+            "hlleade",
+            "hlwordyellow",
+            "hltaile",
+            "hlleadf",
+            "hlwordhalf",
+            "hltailf",
+            "hlleadg",
+            "hlwordhidden",
+            "hltailg",
+            "hlleadh",
+            "hlwordnocolour",
+            "hltailh"
+          ],
+          "invisible_stretches": 0,
+          "needs_ocr": false,
+          "out": [
+            "hlwordblack",
+            "hlwordnavy",
+            "hlwordquad"
+          ],
+          "page": 1
+        }
+      ],
+      "title": "Highlight annotations, dark and light"
+    },
+    {
+      "cases": "4",
+      "file": "cover_paint_regressions.pdf",
+      "pages": [
+        {
+          "hidden_stretches": 4,
+          "in": [
+            "pleada",
+            "ptaila",
+            "pleadb",
+            "ptailb",
+            "pleadc",
+            "ptailc",
+            "pleadd",
+            "ptaild",
+            "pleade",
+            "pwordonpale",
+            "ptaile"
+          ],
+          "invisible_stretches": 0,
+          "needs_ocr": false,
+          "out": [
+            "pwordblackfill",
+            "pwordwhitefill",
+            "pwordimage",
+            "pwordwhitetext"
+          ],
+          "page": 1
+        }
+      ],
+      "title": "Paint that hides text, with no annotation"
+    },
+    {
+      "cases": "5",
+      "file": "cover_duplicate.pdf",
+      "pages": [
+        {
+          "hidden_stretches": 2,
+          "in": [
+            "dupleada",
+            "duptaila",
+            "dupleadb",
+            "dupsecret",
+            "duptailb",
+            "dupleadc",
+            "duptailc"
+          ],
+          "invisible_stretches": 0,
+          "needs_ocr": false,
+          "out": [
+            "dupacross"
+          ],
+          "page": 1
+        },
+        {
+          "hidden_stretches": 0,
+          "in": [
+            "dupleadd",
+            "dupacross",
+            "duptaild"
+          ],
+          "invisible_stretches": 0,
+          "needs_ocr": false,
+          "out": [],
+          "page": 2
+        }
+      ],
+      "title": "A covered word printed uncovered elsewhere"
+    },
+    {
+      "cases": "6",
+      "file": "cover_partial_line.pdf",
+      "pages": [
+        {
+          "hidden_stretches": 2,
+          "in": [
+            "partleada",
+            "parttaila",
+            "partleadb",
+            "partwordgrazed",
+            "parttailb",
+            "partleadc",
+            "parttailc"
+          ],
+          "invisible_stretches": 0,
+          "needs_ocr": false,
+          "out": [
+            "partwordsplit",
+            "partwordmost"
+          ],
+          "page": 1
+        }
+      ],
+      "title": "Marks over part of a line"
+    },
+    {
+      "cases": "7",
+      "file": "invisible_ocr_layer.pdf",
+      "pages": [
+        {
+          "hidden_stretches": 0,
+          "in": [],
+          "invisible_stretches": 1,
+          "needs_ocr": true,
+          "out": [
+            "ocrlayerone",
+            "ocrlayertwo",
+            "ocrlayerthree",
+            "ocrlayerfour",
+            "ocrlayerfive",
+            "ocrlayersix",
+            "ocrlayerseven",
+            "ocrlayereight",
+            "ocrlayernine",
+            "ocrlayerten"
+          ],
+          "page": 1
+        }
+      ],
+      "title": "An invisible text layer over a scan image"
+    },
+    {
+      "cases": "8",
+      "file": "invisible_blank_page.pdf",
+      "pages": [
+        {
+          "hidden_stretches": 0,
+          "in": [],
+          "invisible_stretches": 1,
+          "needs_ocr": true,
+          "out": [
+            "invisonlyword",
+            "invisother"
+          ],
+          "page": 1
+        }
+      ],
+      "title": "Invisible text alone on a page"
+    },
+    {
+      "cases": "9",
+      "file": "image_only.pdf",
+      "pages": [
+        {
+          "hidden_stretches": 0,
+          "in": [],
+          "invisible_stretches": 0,
+          "needs_ocr": true,
+          "out": [],
+          "page": 1
+        }
+      ],
+      "title": "An image-only page"
+    },
+    {
+      "cases": "10",
+      "file": "cover_rotated_page.pdf",
+      "pages": [
+        {
+          "hidden_stretches": 1,
+          "in": [
+            "rotleada",
+            "rottaila",
+            "rotleadb",
+            "rotwordseen",
+            "rottailb"
+          ],
+          "invisible_stretches": 0,
+          "needs_ocr": false,
+          "out": [
+            "rotword"
+          ],
+          "page": 1
+        }
+      ],
+      "title": "A redaction on a rotated page"
+    },
+    {
+      "cases": "10b",
+      "file": "cover_cropbox_rotate.pdf",
+      "pages": [
+        {
+          "hidden_stretches": 2,
+          "in": [
+            "cropleada",
+            "croptaila",
+            "cropleadb",
+            "croptailb",
+            "cropleadc",
+            "cropwordseen",
+            "croptailc"
+          ],
+          "invisible_stretches": 0,
+          "needs_ocr": false,
+          "out": [
+            "cropword",
+            "cropwordsquare"
+          ],
+          "page": 1
+        }
+      ],
+      "title": "A redaction on a cropped, rotated page"
+    },
+    {
+      "cases": "1b",
+      "file": "cover_redact_overlay.pdf",
+      "pages": [
+        {
+          "hidden_stretches": 1,
+          "in": [
+            "ovleada",
+            "ovtaila",
+            "ovleadb",
+            "ovwordseen",
+            "ovtailb"
+          ],
+          "invisible_stretches": 0,
+          "needs_ocr": false,
+          "out": [
+            "ovwordunder",
+            "ovoverlayword",
+            "ovappearanceword"
+          ],
+          "page": 1
+        }
+      ],
+      "title": "A redaction with overlay text and an appearance"
+    },
+    {
+      "cases": "malformed",
+      "file": "malformed_annots.pdf",
+      "pages": [
+        {
+          "hidden_stretches": 0,
+          "in": [
+            "badleada",
+            "badwordkept",
+            "badtaila"
+          ],
+          "invisible_stretches": 0,
+          "needs_ocr": false,
+          "out": [],
+          "page": 1
+        },
+        {
+          "hidden_stretches": 1,
+          "in": [
+            "badleadb",
+            "badwordseen",
+            "badtailb",
+            "badleadc",
+            "badtailc"
+          ],
+          "invisible_stretches": 0,
+          "needs_ocr": false,
+          "out": [
+            "badwordcovered"
+          ],
+          "page": 2
+        }
+      ],
+      "title": "Malformed annotation arrays"
+    },
+    {
+      "cases": "Tr 2/6",
+      "file": "render_mode_fill_stroke.pdf",
+      "pages": [
+        {
+          "hidden_stretches": 2,
+          "in": [
+            "trleada",
+            "trwordtwoseen",
+            "trtaila",
+            "trleadb",
+            "trwordsixseen",
+            "trtailb",
+            "trleadc",
+            "trtailc",
+            "trleadd",
+            "trtaild"
+          ],
+          "invisible_stretches": 0,
+          "needs_ocr": false,
+          "out": [
+            "trwordtwocovered",
+            "trwordsixcovered"
+          ],
+          "page": 1
+        }
+      ],
+      "title": "Fill-and-stroke text, visible and covered"
+    }
+  ],
+  "generator": "examples/annotation_cover_fixtures.rs"
+}

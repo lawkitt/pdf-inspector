@@ -1,0 +1,800 @@
+//! Text a page's annotations cover: words under an unapplied redaction, an
+//! opaque filled square, or a highlight too dark to read the text through.
+//! A reader sees the mark, not the words, so the words are left out of the
+//! text and counted as hidden text (`hidden_paint::HiddenText`), like text
+//! drawn in the colour of what lies under it.
+//!
+//! The rules are ported from PdfCraft's audit (`crates/audit/src/lib.rs` at
+//! `e56494bf`, <https://github.com/storytold/pdfcraft>), MIT OR
+//! Apache-2.0, Copyright (c) 2026 ArtCraft Team and the PdfCraft
+//! contributors. A mark covers text when it is
+//!
+//! - a `/Redact` annotation, whatever its flags or optional content: its
+//!   `/QuadPoints` boxes when it has any, else its `/Rect` (PdfCraft reads
+//!   `/Rect` only; the specification makes the quads the marked area when
+//!   present). Marked for redaction means the producer meant the words gone;
+//!   whether the redaction was applied is not this crate's to guess.
+//! - a `/Square` whose interior colour `/IC` is a colour, drawn (neither
+//!   `Hidden` nor `NoView` in `/F`), opaque (`/CA` 1, the default), and not
+//!   in optional content the default configuration turns off: its `/Rect`,
+//!   less its `/RD` margins. Whatever its colour. PdfCraft hides only under
+//!   a white square or one within the contrast below of the text; but an
+//!   annotation is painted over the page with no blending, so a red square
+//!   hides black text as well as a black one does, as an opaque fill drawn
+//!   over text does in `hidden_paint`.
+//! - a `/Highlight` whose colour `/C` is a colour, drawn and opaque as for a
+//!   square, and within [`COVER_CONTRAST`] of every colour the text paints
+//!   with: its `/QuadPoints` boxes, else its `/Rect`. Viewers multiply a
+//!   highlight onto the page, so a yellow highlight leaves black text
+//!   readable and only a dark one hides it (PdfCraft's rule, unchanged).
+//!
+//! The colour a run paints with is its fill colour, its stroke colour in
+//! the stroke modes (`Tr` 1 and 5), and both in the fill-and-stroke modes (2
+//! and 6), which a highlight hides only when it hides both; black when the
+//! colour is not known.
+//!
+//! # Which words are covered
+//!
+//! The unit is a word: the non-whitespace characters of one text run
+//! between whitespace (CJK text written without spaces is one word; a run
+//! carrying a producer's ActualText is one word). Its box spans, across the
+//! run, the advance of its characters, every character of the run taking
+//! the same share of the run's width (half an em each when the font gives
+//! no advance, the estimate the run's width already holds), and, up the
+//! run, from a quarter of the run's height below the baseline to its height
+//! above it. A word is covered when one box of one covering mark holds at
+//! least [`WORD_FRACTION`] of the word box's area (PdfCraft's rule): a mark
+//! grazing a word leaves it, a box over one number in a long line takes the
+//! number. Only runs within half a degree of upright are judged; text set at
+//! another angle stays.
+//!
+//! A run whose words are all covered is left out whole. A run with covered
+//! and uncovered words is split at the boundaries between them into
+//! consecutive pieces of one kind, the whitespace at each cut dropped, every
+//! piece placed by the same per-character share; the covered pieces are
+//! left out and count, with the rest of the page's hidden runs, in
+//! stretches.
+//!
+//! A malformed `/Annots` (not an array, a broken reference, an entry that is
+//! not a dictionary) keeps the text: what it would cover cannot be known,
+//! and the page's other annotations still apply. It is logged once a page.
+//!
+//! # What a mark's own text is
+//!
+//! None of a covering mark's text is the page's: a redaction's
+//! `/OverlayText` and the text an appearance stream (`/AP`) draws are never
+//! extracted, covering or not. PdfCraft's content-stream cover collector
+//! (`crates/audit/src/cover.rs`) is `hidden_paint`'s fill and image rule,
+//! which this crate already had; nothing is ported from it.
+//!
+//! # Invisible text and OCR
+//!
+//! Render-mode-3 text (a scan's OCR layer, or invisible text alone) is left
+//! out of the Markdown before any mark is read, whatever lies over it, and
+//! counted in `invisible_text_by_page`, not as hidden text. When the caller
+//! asks for `include_invisible` it is kept as other text is, and a mark
+//! covering it leaves it out as hidden text: no text layer is read through
+//! a redaction. A page whose text is only such a layer over a picture, or
+//! nothing at all, goes to OCR. The native text PDFium recovers for a page
+//! sent to OCR as garbled or vector text is not used on a page that left
+//! hidden text out, so covered words cannot come back that way. OCR of the
+//! rendered page is not filtered by these marks yet: a page sent to OCR
+//! reads what the render shows.
+
+use lopdf::{Dictionary, Document, Object, ObjectId};
+
+use super::annotations::{name, number, quads, rect};
+use super::clip_boundaries::ClipRect;
+use super::fonts::resolve_array;
+use super::hidden_paint::ShownRun;
+use super::optional_content::{owner_off, OffLayers};
+use crate::types::{ItemCoverage, ItemType, TextItem};
+
+/// The share of a word box one covering box must hold for the word to be
+/// covered (PdfCraft's `WORD_FRACTION`).
+pub(crate) const WORD_FRACTION: f32 = 0.5;
+
+/// A highlight hides text whose colour is within this WCAG contrast ratio
+/// of its own (PdfCraft's `COVER_CONTRAST`; the WCAG minimum for large
+/// text).
+pub(crate) const COVER_CONTRAST: f32 = 3.0;
+
+/// The most `/Annots` entries read on one page.
+const MAX_ANNOTS_PER_PAGE: usize = 10_000;
+
+/// The most covering boxes one page holds; marks past them are not read.
+const MAX_COVER_BOXES: usize = 4_096;
+
+/// How far from upright, in degrees, a run may turn and still be judged.
+const UPRIGHT_SLACK: f32 = 0.5;
+
+/// How a mark hides what it lies on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Hides {
+    /// Any text: a redaction, an opaque square.
+    All,
+    /// Text within [`COVER_CONTRAST`] of this colour: a highlight.
+    LowContrast([u8; 3]),
+}
+
+/// One box of a covering mark, in the page's user space.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Cover {
+    area: [f32; 4],
+    hides: Hides,
+}
+
+/// The covering marks of one page's annotations.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct PageCovers {
+    covers: Vec<Cover>,
+}
+
+impl PageCovers {
+    /// Read the covering marks of the page `page_id` (`page_num`, for the
+    /// log), with `layers` the optional content the document's default
+    /// configuration turns off.
+    pub(crate) fn read(
+        doc: &Document,
+        page_id: ObjectId,
+        page_num: u32,
+        layers: &OffLayers,
+    ) -> PageCovers {
+        let mut covers = PageCovers::default();
+        let Some(annots) = doc
+            .get_dictionary(page_id)
+            .ok()
+            .and_then(|page| page.get(b"Annots").ok())
+        else {
+            return covers;
+        };
+        let Some(annots) = resolve_array(doc, annots) else {
+            log::warn!("page {page_num}: /Annots is not an array; no annotation covers read");
+            return covers;
+        };
+        let mut malformed = 0usize;
+        for entry in annots.iter().take(MAX_ANNOTS_PER_PAGE) {
+            let dict = match entry {
+                Object::Reference(id) => match doc.get_dictionary(*id) {
+                    Ok(dict) => dict,
+                    Err(_) => {
+                        malformed += 1;
+                        continue;
+                    }
+                },
+                Object::Dictionary(dict) => dict,
+                _ => {
+                    malformed += 1;
+                    continue;
+                }
+            };
+            covers.add(doc, dict, layers);
+            if covers.covers.len() >= MAX_COVER_BOXES {
+                covers.covers.truncate(MAX_COVER_BOXES);
+                break;
+            }
+        }
+        if malformed > 0 {
+            log::warn!(
+                "page {page_num}: {malformed} /Annots entr(y/ies) not an annotation dictionary; \
+                 any text they cover is kept"
+            );
+        }
+        covers
+    }
+
+    /// Whether the page has no covering mark.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.covers.is_empty()
+    }
+
+    fn add(&mut self, doc: &Document, dict: &Dictionary, layers: &OffLayers) {
+        let Some(subtype) = name(doc, dict, b"Subtype") else {
+            return;
+        };
+        match subtype {
+            b"Redact" => {
+                let boxes = quads(doc, dict);
+                if boxes.is_empty() {
+                    self.push(rect(doc, dict), Hides::All);
+                } else {
+                    for area in boxes {
+                        self.push(Some(area), Hides::All);
+                    }
+                }
+            }
+            b"Square" => {
+                if !shown(doc, dict, layers) || colour(doc, dict, b"IC").is_none() {
+                    return;
+                }
+                self.push(
+                    rect(doc, dict).and_then(|r| inset(doc, dict, r)),
+                    Hides::All,
+                );
+            }
+            b"Highlight" => {
+                if !shown(doc, dict, layers) {
+                    return;
+                }
+                let Some(colour) = colour(doc, dict, b"C") else {
+                    return;
+                };
+                let boxes = quads(doc, dict);
+                if boxes.is_empty() {
+                    self.push(rect(doc, dict), Hides::LowContrast(colour));
+                } else {
+                    for area in boxes {
+                        self.push(Some(area), Hides::LowContrast(colour));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn push(&mut self, area: Option<[f32; 4]>, hides: Hides) {
+        if let Some(area) = area.filter(|a| a[0] < a[2] && a[1] < a[3]) {
+            self.covers.push(Cover { area, hides });
+        }
+    }
+
+    /// Per word of `item` (see the module docs), whether a mark covers it;
+    /// `None` when the run is not judged.
+    fn covered_words(&self, item: &TextItem, one_word: bool) -> Option<Vec<Word>> {
+        if !matches!(item.item_type, ItemType::Text)
+            || item.text.trim().is_empty()
+            || !(item.width > 0.0 && item.height > 0.0)
+            || ![item.x, item.y, item.width, item.height]
+                .iter()
+                .all(|v| v.is_finite())
+        {
+            return None;
+        }
+        let turn = item.rotation.rem_euclid(360.0);
+        if turn > UPRIGHT_SLACK && turn < 360.0 - UPRIGHT_SLACK {
+            return None;
+        }
+        let bottom = item.y - 0.25 * item.height;
+        let top = item.y + item.height;
+        let run_box = [item.x, bottom, item.x + item.width, top];
+        let hiding: Vec<[f32; 4]> = self
+            .covers
+            .iter()
+            .filter(|cover| overlap(cover.area, run_box) > 0.0 && hides_ink(cover.hides, item))
+            .map(|cover| cover.area)
+            .collect();
+        if hiding.is_empty() {
+            return None;
+        }
+        let chars: Vec<char> = item.text.chars().collect();
+        let share = item.width / chars.len() as f32;
+        let mut words = Vec::new();
+        if one_word {
+            words.push(Word {
+                start: 0,
+                end: chars.len(),
+                covered: false,
+            });
+        } else {
+            let mut start = None;
+            for (i, c) in chars.iter().enumerate() {
+                match (c.is_whitespace(), start) {
+                    (false, None) => start = Some(i),
+                    (true, Some(s)) => {
+                        words.push(Word {
+                            start: s,
+                            end: i,
+                            covered: false,
+                        });
+                        start = None;
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(s) = start {
+                words.push(Word {
+                    start: s,
+                    end: chars.len(),
+                    covered: false,
+                });
+            }
+        }
+        for word in &mut words {
+            let word_box = [
+                item.x + word.start as f32 * share,
+                bottom,
+                item.x + word.end as f32 * share,
+                top,
+            ];
+            let area = (word_box[2] - word_box[0]) * (word_box[3] - word_box[1]);
+            word.covered = area > 0.0
+                && hiding
+                    .iter()
+                    .any(|cover| overlap(*cover, word_box) >= WORD_FRACTION * area);
+        }
+        Some(words)
+    }
+}
+
+/// A word of a run: characters `start..end`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Word {
+    start: usize,
+    end: usize,
+    covered: bool,
+}
+
+/// Whether the annotation is drawn: neither `Hidden` (2) nor `NoView` (32)
+/// in `/F`, opaque (`/CA` 1, the default), and not in optional content the
+/// default configuration turns off.
+fn shown(doc: &Document, dict: &Dictionary, layers: &OffLayers) -> bool {
+    let flags = dict
+        .get(b"F")
+        .ok()
+        .and_then(|f| number(doc, f))
+        .map_or(0, |f| f as i64);
+    let opacity = match dict.get(b"CA") {
+        Ok(ca) => number(doc, ca),
+        Err(_) => Some(1.0),
+    };
+    flags & (2 | 32) == 0 && opacity.is_some_and(|ca| ca >= 1.0) && !owner_off(doc, layers, dict)
+}
+
+/// The colour `key` holds as 8-bit sRGB: `[gray]`, `[r g b]` or
+/// `[c m y k]` (converted as the specification converts CMYK to RGB);
+/// `None` for an empty array (transparent), another length, or a value
+/// that is not a number.
+fn colour(doc: &Document, dict: &Dictionary, key: &[u8]) -> Option<[u8; 3]> {
+    let array = resolve_array(doc, dict.get(key).ok()?)?;
+    let values: Vec<f32> = array
+        .iter()
+        .map(|v| number(doc, v).map(|v| v.clamp(0.0, 1.0)))
+        .collect::<Option<_>>()?;
+    let rgb = match values[..] {
+        [g] => [g, g, g],
+        [r, g, b] => [r, g, b],
+        [c, m, y, k] => [
+            1.0 - (c + k).min(1.0),
+            1.0 - (m + k).min(1.0),
+            1.0 - (y + k).min(1.0),
+        ],
+        _ => return None,
+    };
+    Some(rgb.map(|v| (v * 255.0).round() as u8))
+}
+
+/// A square's `/Rect` less its `/RD` margins (left, bottom, right, top),
+/// when they are four non-negative numbers that leave an area; the `/Rect`
+/// otherwise.
+fn inset(doc: &Document, dict: &Dictionary, r: [f32; 4]) -> Option<[f32; 4]> {
+    let margins = dict
+        .get(b"RD")
+        .ok()
+        .and_then(|rd| resolve_array(doc, rd))
+        .and_then(|rd| {
+            rd.iter()
+                .map(|v| number(doc, v))
+                .collect::<Option<Vec<f32>>>()
+        });
+    match margins.as_deref() {
+        Some(&[l, b, rt, t]) if [l, b, rt, t].iter().all(|m| *m >= 0.0) => {
+            let inner = [r[0] + l, r[1] + b, r[2] - rt, r[3] - t];
+            Some(if inner[0] < inner[2] && inner[1] < inner[3] {
+                inner
+            } else {
+                r
+            })
+        }
+        _ => Some(r),
+    }
+}
+
+/// The area two boxes share.
+fn overlap(a: [f32; 4], b: [f32; 4]) -> f32 {
+    let w = a[2].min(b[2]) - a[0].max(b[0]);
+    let h = a[3].min(b[3]) - a[1].max(b[1]);
+    if w > 0.0 && h > 0.0 {
+        w * h
+    } else {
+        0.0
+    }
+}
+
+/// Whether a mark hiding as `hides` hides the colours `item` paints with.
+fn hides_ink(hides: Hides, item: &TextItem) -> bool {
+    let Hides::LowContrast(mark) = hides else {
+        return true;
+    };
+    const BLACK: [u8; 3] = [0, 0, 0];
+    let fill = item.fill_color.unwrap_or(BLACK);
+    let stroke = item.stroke_color.unwrap_or(BLACK);
+    let low = |ink: [u8; 3]| contrast(ink, mark) < COVER_CONTRAST;
+    match item.render_mode {
+        Some(1 | 5) => low(stroke),
+        Some(2 | 6) => low(fill) && low(stroke),
+        _ => low(fill),
+    }
+}
+
+/// WCAG relative luminance of an sRGB colour.
+fn luminance(rgb: [u8; 3]) -> f32 {
+    let lin = |v: u8| {
+        let c = v as f32 / 255.0;
+        if c <= 0.03928 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * lin(rgb[0]) + 0.7152 * lin(rgb[1]) + 0.0722 * lin(rgb[2])
+}
+
+/// WCAG contrast ratio of two colours, 1 to 21.
+fn contrast(a: [u8; 3], b: [u8; 3]) -> f32 {
+    let (la, lb) = (luminance(a), luminance(b));
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+}
+
+/// Split the runs of `items` that `covers` covers in part into pieces
+/// covered whole or not at all (see the module docs), keeping the vectors
+/// parallel to the items aligned: a piece takes its run's clip, ActualText
+/// flag and shown run, and the first piece its coverage. Returns, per item
+/// after the split, whether it is covered.
+pub(super) fn split_covered_words(
+    covers: &PageCovers,
+    items: &mut Vec<TextItem>,
+    clips: &mut Vec<Option<ClipRect>>,
+    replaced_text: &mut Vec<bool>,
+    coverage: &mut ItemCoverage,
+    runs: &mut Vec<ShownRun>,
+) -> Vec<bool> {
+    let n = items.len();
+    if covers.is_empty() {
+        return vec![false; n];
+    }
+    debug_assert!(clips.len() == n && replaced_text.len() == n && runs.len() == n);
+    let verdicts: Vec<Option<Vec<Word>>> = items
+        .iter()
+        .zip(replaced_text.iter())
+        .map(|(item, &one_word)| covers.covered_words(item, one_word))
+        .collect();
+    if verdicts
+        .iter()
+        .all(|words| words.as_ref().is_none_or(|w| w.iter().all(|w| !w.covered)))
+    {
+        return vec![false; n];
+    }
+
+    let mut covered = Vec::with_capacity(n);
+    let mut new_items = Vec::with_capacity(n);
+    let mut new_clips = Vec::with_capacity(n);
+    let mut new_replaced = Vec::with_capacity(n);
+    let mut new_coverage = Vec::with_capacity(n);
+    let mut new_runs = Vec::with_capacity(n);
+    let old_coverage = std::mem::take(coverage);
+    let mut old_coverage = old_coverage.into_iter();
+    for ((((item, clip), replaced), run), words) in std::mem::take(items)
+        .into_iter()
+        .zip(clips.drain(..))
+        .zip(replaced_text.drain(..))
+        .zip(runs.drain(..))
+        .zip(verdicts)
+    {
+        let item_coverage = old_coverage.next().unwrap_or_default();
+        let words = words.unwrap_or_default();
+        let any = words.iter().any(|w| w.covered);
+        let all = !words.is_empty() && words.iter().all(|w| w.covered);
+        if !any || all {
+            covered.push(all);
+            new_items.push(item);
+            new_clips.push(clip);
+            new_replaced.push(replaced);
+            new_coverage.push(item_coverage);
+            new_runs.push(run);
+            continue;
+        }
+        let chars: Vec<char> = item.text.chars().collect();
+        let share = item.width / chars.len() as f32;
+        let mut item_coverage = Some(item_coverage);
+        let mut i = 0;
+        while i < words.len() {
+            let mut j = i;
+            while j + 1 < words.len() && words[j + 1].covered == words[i].covered {
+                j += 1;
+            }
+            let (start, end) = (words[i].start, words[j].end);
+            let mut piece = item.clone();
+            piece.text = chars[start..end].iter().collect();
+            piece.x = item.x + start as f32 * share;
+            piece.width = (end - start) as f32 * share;
+            covered.push(words[i].covered);
+            new_items.push(piece);
+            new_clips.push(clip);
+            new_replaced.push(replaced);
+            new_coverage.push(item_coverage.take().unwrap_or_default());
+            new_runs.push(run);
+            i = j + 1;
+        }
+    }
+    *items = new_items;
+    *clips = new_clips;
+    *replaced_text = new_replaced;
+    *coverage = new_coverage;
+    *runs = new_runs;
+    covered
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lopdf::dictionary;
+
+    fn run(text: &str, x: f32, width: f32) -> TextItem {
+        TextItem {
+            text: text.to_string(),
+            x,
+            y: 700.0,
+            width,
+            height: 10.0,
+            font: "Helvetica".into(),
+            font_tag: "F1".into(),
+            legacy_symbol_rewrite: false,
+            font_size: 10.0,
+            page: 1,
+            is_bold: false,
+            is_italic: false,
+            font_weight: None,
+            bold_source: None,
+            fixed_pitch: None,
+            fill_color: None,
+            stroke_color: None,
+            render_mode: Some(0),
+            is_underline: false,
+            is_strikeout: false,
+            layout_strikeout: false,
+            rotation: 0.0,
+            advance_known: true,
+            item_type: ItemType::Text,
+            mcid: None,
+            baseline_shift: 0.0,
+        }
+    }
+
+    fn covers(areas: &[([f32; 4], Hides)]) -> PageCovers {
+        PageCovers {
+            covers: areas
+                .iter()
+                .map(|&(area, hides)| Cover { area, hides })
+                .collect(),
+        }
+    }
+
+    fn split(covers: &PageCovers, items: Vec<TextItem>) -> (Vec<TextItem>, Vec<bool>) {
+        let n = items.len();
+        let mut items = items;
+        let mut clips = vec![None; n];
+        let mut replaced = vec![false; n];
+        let mut coverage: ItemCoverage = vec![Vec::new(); n];
+        let mut runs = vec![ShownRun::default(); n];
+        let covered = split_covered_words(
+            covers,
+            &mut items,
+            &mut clips,
+            &mut replaced,
+            &mut coverage,
+            &mut runs,
+        );
+        assert_eq!(items.len(), covered.len());
+        assert_eq!(clips.len(), covered.len());
+        assert_eq!(coverage.len(), covered.len());
+        assert_eq!(runs.len(), covered.len());
+        (items, covered)
+    }
+
+    /// "alpha beta gamma": 16 characters, 5 points each.
+    fn line() -> TextItem {
+        run("alpha beta gamma", 100.0, 80.0)
+    }
+
+    #[test]
+    fn a_box_over_one_word_takes_that_word() {
+        // "beta" spans x 130..150.
+        let page = covers(&[([128.0, 690.0, 152.0, 715.0], Hides::All)]);
+        let (items, covered) = split(&page, vec![line()]);
+        let texts: Vec<&str> = items.iter().map(|i| i.text.as_str()).collect();
+        assert_eq!(texts, ["alpha", "beta", "gamma"]);
+        assert_eq!(covered, [false, true, false]);
+        assert_eq!(items[1].x, 130.0);
+        assert_eq!(items[1].width, 20.0);
+        assert_eq!(items[2].x, 155.0);
+    }
+
+    #[test]
+    fn a_grazing_box_leaves_the_word() {
+        // Over 40% of "beta" (x 130..138).
+        let page = covers(&[([120.0, 690.0, 138.0, 715.0], Hides::All)]);
+        let (items, covered) = split(&page, vec![line()]);
+        assert_eq!(items.len(), 1);
+        assert_eq!(covered, [false]);
+    }
+
+    #[test]
+    fn a_box_over_most_of_a_word_takes_it() {
+        // Over 60% of "beta" (x 138..150) and none of "gamma".
+        let page = covers(&[([138.0, 690.0, 154.0, 715.0], Hides::All)]);
+        let (_, covered) = split(&page, vec![line()]);
+        assert_eq!(covered, [false, true, false]);
+    }
+
+    #[test]
+    fn a_box_over_every_word_takes_the_run_whole() {
+        let page = covers(&[([90.0, 690.0, 190.0, 715.0], Hides::All)]);
+        let (items, covered) = split(&page, vec![line()]);
+        assert_eq!(items[0].text, "alpha beta gamma");
+        assert_eq!(covered, [true]);
+    }
+
+    #[test]
+    fn consecutive_covered_words_stay_one_piece() {
+        let page = covers(&[([100.0, 690.0, 151.0, 715.0], Hides::All)]);
+        let (items, covered) = split(&page, vec![line()]);
+        let texts: Vec<&str> = items.iter().map(|i| i.text.as_str()).collect();
+        assert_eq!(texts, ["alpha beta", "gamma"]);
+        assert_eq!(covered, [true, false]);
+    }
+
+    #[test]
+    fn a_box_below_the_line_covers_nothing() {
+        let page = covers(&[([90.0, 600.0, 190.0, 690.0], Hides::All)]);
+        let (_, covered) = split(&page, vec![line()]);
+        assert_eq!(covered, [false]);
+    }
+
+    #[test]
+    fn a_turned_run_is_not_judged() {
+        let mut turned = line();
+        turned.rotation = 90.0;
+        let page = covers(&[([0.0, 0.0, 1000.0, 1000.0], Hides::All)]);
+        let (_, covered) = split(&page, vec![turned]);
+        assert_eq!(covered, [false]);
+    }
+
+    #[test]
+    fn an_actual_text_run_is_one_word() {
+        let page = covers(&[([128.0, 690.0, 152.0, 715.0], Hides::All)]);
+        let words = page.covered_words(&line(), true).unwrap();
+        assert_eq!(words.len(), 1);
+        assert!(!words[0].covered);
+    }
+
+    #[test]
+    fn a_highlight_hides_only_text_of_low_contrast() {
+        let yellow = covers(&[(
+            [90.0, 690.0, 190.0, 715.0],
+            Hides::LowContrast([255, 255, 0]),
+        )]);
+        let black = covers(&[([90.0, 690.0, 190.0, 715.0], Hides::LowContrast([0, 0, 0]))]);
+        assert_eq!(split(&yellow, vec![line()]).1, [false]);
+        assert_eq!(split(&black, vec![line()]).1, [true]);
+        // Fill and stroke: hidden only when both are.
+        let mut outlined = line();
+        outlined.render_mode = Some(2);
+        outlined.stroke_color = Some([255, 255, 255]);
+        assert_eq!(split(&black, vec![outlined.clone()]).1, [false]);
+        outlined.stroke_color = Some([10, 10, 10]);
+        assert_eq!(split(&black, vec![outlined]).1, [true]);
+    }
+
+    #[test]
+    fn contrast_follows_wcag() {
+        assert!((contrast([0, 0, 0], [255, 255, 255]) - 21.0).abs() < 0.01);
+        assert!((contrast([0, 0, 0], [0, 0, 0]) - 1.0).abs() < 0.01);
+    }
+
+    /// A one-page document whose page has `annots` as its `/Annots`.
+    fn page_with(annots: impl FnOnce(&mut Document) -> Object) -> (Document, ObjectId) {
+        let mut doc = Document::with_version("1.7");
+        let annots = annots(&mut doc);
+        let page = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            "Annots" => annots,
+        });
+        (doc, page)
+    }
+
+    fn read(doc: &Document, page: ObjectId) -> Vec<Cover> {
+        PageCovers::read(doc, page, 1, &OffLayers::read(doc)).covers
+    }
+
+    fn nums(values: &[f32]) -> Object {
+        Object::Array(values.iter().map(|&v| Object::Real(v)).collect())
+    }
+
+    #[test]
+    fn marks_are_read_by_their_rules() {
+        let (doc, page) = page_with(|doc| {
+            let entries = vec![
+                // A redaction counts though hidden; its quads are its area.
+                dictionary! {
+                    "Type" => "Annot", "Subtype" => "Redact", "F" => 2,
+                    "Rect" => nums(&[0.0, 0.0, 500.0, 500.0]),
+                    "QuadPoints" => nums(&[10.0, 20.0, 30.0, 20.0, 10.0, 10.0, 30.0, 10.0]),
+                },
+                // An opaque red square, less its margins.
+                dictionary! {
+                    "Type" => "Annot", "Subtype" => "Square",
+                    "Rect" => nums(&[100.0, 100.0, 200.0, 200.0]),
+                    "RD" => nums(&[5.0, 5.0, 5.0, 5.0]),
+                    "IC" => nums(&[1.0, 0.0, 0.0]),
+                },
+                // Not covers: a square with no interior, a hidden square, a
+                // translucent square, a highlight with no colour.
+                dictionary! {
+                    "Type" => "Annot", "Subtype" => "Square",
+                    "Rect" => nums(&[0.0, 0.0, 9.0, 9.0]),
+                },
+                dictionary! {
+                    "Type" => "Annot", "Subtype" => "Square", "F" => 32,
+                    "Rect" => nums(&[0.0, 0.0, 9.0, 9.0]), "IC" => nums(&[0.0]),
+                },
+                dictionary! {
+                    "Type" => "Annot", "Subtype" => "Square", "CA" => 0.5,
+                    "Rect" => nums(&[0.0, 0.0, 9.0, 9.0]), "IC" => nums(&[0.0]),
+                },
+                dictionary! {
+                    "Type" => "Annot", "Subtype" => "Highlight",
+                    "Rect" => nums(&[0.0, 0.0, 9.0, 9.0]),
+                },
+                // A dark highlight in CMYK, by its /Rect.
+                dictionary! {
+                    "Type" => "Annot", "Subtype" => "Highlight",
+                    "Rect" => nums(&[300.0, 300.0, 400.0, 310.0]),
+                    "C" => nums(&[0.0, 0.0, 0.0, 1.0]),
+                },
+            ];
+            Object::Array(
+                entries
+                    .into_iter()
+                    .map(|d| Object::Reference(doc.add_object(d)))
+                    .collect(),
+            )
+        });
+        let covers = read(&doc, page);
+        assert_eq!(
+            covers,
+            [
+                Cover {
+                    area: [10.0, 10.0, 30.0, 20.0],
+                    hides: Hides::All
+                },
+                Cover {
+                    area: [105.0, 105.0, 195.0, 195.0],
+                    hides: Hides::All
+                },
+                Cover {
+                    area: [300.0, 300.0, 400.0, 310.0],
+                    hides: Hides::LowContrast([0, 0, 0])
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn malformed_annots_keep_the_text_and_valid_entries_apply() {
+        let (doc, page) = page_with(|_| Object::Integer(7));
+        assert!(read(&doc, page).is_empty());
+        let (doc, page) = page_with(|doc| {
+            let redact = doc.add_object(dictionary! {
+                "Type" => "Annot", "Subtype" => "Redact",
+                "Rect" => nums(&[1.0, 1.0, 2.0, 2.0]),
+            });
+            Object::Array(vec![
+                Object::Reference((9999, 0)),
+                Object::Integer(3),
+                Object::Reference(redact),
+            ])
+        });
+        assert_eq!(read(&doc, page).len(), 1);
+    }
+}

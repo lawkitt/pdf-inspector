@@ -2,6 +2,7 @@
 //!
 //! This module extracts text with position information for structure detection.
 
+pub(crate) mod annotation_covers;
 pub(crate) mod annotations;
 pub(crate) mod attachments;
 mod base14;

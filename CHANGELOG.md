@@ -67,6 +67,17 @@ version and date. Earlier releases are described in their
   rotated runs, runs in optional content, Type3 fonts or unread colour
   spaces, and runs under a translucent, blended or masked paint.
   `include_invisible` brings these runs back, as it does render-mode-3 text.
+- Words an annotation covers are hidden text too, left out of the Markdown
+  and counted in `hidden_text_by_page`: under an unapplied `/Redact`
+  (whatever its flags; its quads, else its rectangle), an opaque, drawn,
+  filled `/Square` of any colour (its rectangle less `/RD`), or a drawn,
+  opaque `/Highlight` within WCAG contrast 3 of the text's colours. A word
+  is covered when one box of a mark holds at least half of it; the rest of
+  its run stays. Only upright runs are judged, and `include_invisible` does
+  not bring covered words back. Rules ported from PdfCraft's audit
+  (storytold/pdfcraft, MIT OR Apache-2.0); synthetic fixtures for each case
+  are in `tests/fixtures/visibility/`, written by
+  `examples/annotation_cover_fixtures.rs` (lawkitt/mdoc#1563).
 - Per-page Markdown extraction and the OCR pipeline report the annotations
   that carry text (`annotations`, a list of `PdfAnnotation`): sticky notes,
   FreeText boxes and text markup with a comment, each with its page, kind,
