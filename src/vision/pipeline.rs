@@ -7,12 +7,13 @@ use std::time::Instant;
 
 use thiserror::Error;
 
+use crate::extractor::PageCovers;
 use crate::text_quality::{
     analyze_text_quality, detect_encoding_issues, is_cid_garbage, is_garbage_text,
 };
 use crate::{
-    MarkdownOptions, PageMarkdown, PageOcrReasons, PdfError, OCR_REASON_SUSPECTED_GARBLED_TEXT,
-    OCR_REASON_VECTOR_TEXT,
+    MarkdownOptions, PageHiddenText, PageMarkdown, PageOcrReasons, PdfError,
+    OCR_REASON_SUSPECTED_GARBLED_TEXT, OCR_REASON_VECTOR_TEXT,
 };
 
 use super::fusion::{
@@ -22,6 +23,7 @@ use super::fusion::{
 };
 use super::image_analysis::region_has_document_like_ink;
 use super::oar::onnx_runtime_library_path;
+use super::ocr_covers::{drop_covered_items, drop_covered_words};
 use super::pdfium::PdfiumTextPage;
 use super::{
     route_ocr_pages, run_ocr_pages, FusedPageMarkdown, FusedPages, HttpModelDownloadError,
@@ -243,9 +245,15 @@ pub struct OcrPdfResult {
     /// [`PageRepeatedLines`](crate::PageRepeatedLines).
     pub repeated_lines_by_page: Vec<crate::PageRepeatedLines>,
     /// Selected pages whose native text layer painted text no reader can
-    /// see (see [`crate::PageHiddenText`]), with how much, from native
-    /// extraction. Left out of the native Markdown whether or not the page
-    /// was then recognized.
+    /// see (see [`crate::PageHiddenText`]), with how much, in page order.
+    /// Left out of the native Markdown whether or not the page was then
+    /// recognized. The words OCR read under a covering annotation (the
+    /// marks `PageHiddenText` lists) are left out of the OCR text too and
+    /// counted the same way, as are those left out of the text PDFium
+    /// recovers from the page's text layer; a page whose words more than one
+    /// of them left out reports the largest count. The lower-level
+    /// [`run_ocr_pages`](super::run_ocr_pages) reads no annotations and
+    /// leaves no word out.
     pub hidden_text_by_page: Vec<crate::PageHiddenText>,
     /// The selected pages' annotations that carry text (notes, FreeText,
     /// markup with a comment), from native extraction; never in the
@@ -330,6 +338,7 @@ pub fn process_pdf_with_ocr_mem(
     let native_repeated = extraction.repeated_rows_by_page;
     let page_count = extraction.page_count;
     let extracted_supplemental_regions = extraction.supplemental_ocr_regions;
+    let annotation_covers = extraction.annotation_covers;
     // The renderer reads the document as the loader repaired it, when it
     // had to (a decrypted copy, when the document is encrypted; a copy that
     // cannot be written fails the extraction above); otherwise the caller's
@@ -383,11 +392,16 @@ pub fn process_pdf_with_ocr_mem(
     }
     let mut renderer = None;
     let mut recovered_natively = BTreeSet::new();
+    // Stretches of covered words left out of PDFium's text layer or of
+    // OCR, by page.
+    let mut covered_stretches = BTreeMap::new();
     if options.ocr.mode == OcrMode::Auto {
         // PDFium reads every character of the text layer, the hidden runs
         // native extraction left out among them (see `PageHiddenText`):
         // pages that left any out are not recovered from it, so hidden text
-        // cannot come back through the recovery.
+        // cannot come back through the recovery. The words under a covering
+        // annotation are left out of what it reads below, as they are left
+        // out of OCR.
         let hidden_text_pages: BTreeSet<u32> = native
             .hidden_text_by_page
             .iter()
@@ -414,7 +428,11 @@ pub fn process_pdf_with_ocr_mem(
             )?;
             renderer = Some(native_renderer);
 
-            for page in recovered {
+            for mut page in recovered {
+                if let Some(covers) = annotation_covers.get(&page.page) {
+                    let removed = drop_covered_items(&mut page.items, covers);
+                    count_covered(&mut covered_stretches, page.page, removed);
+                }
                 let Some(markdown) =
                     credible_native_recovery(&page.items, page_count, &page_markdown_options)
                 else {
@@ -530,6 +548,8 @@ pub fn process_pdf_with_ocr_mem(
             &native_candidates,
             &fusion_routes,
             &native_repeated,
+            &annotation_covers,
+            &mut covered_stretches,
             options.retain_recognition.then_some(&mut recognition),
             options
                 .retain_repeat_evidence
@@ -570,6 +590,7 @@ pub fn process_pdf_with_ocr_mem(
         }
     }
     pages_with_tables.sort_unstable();
+    let hidden_text_by_page = with_covered_ocr_words(native.hidden_text_by_page, covered_stretches);
 
     Ok(OcrPdfResult {
         recognition,
@@ -585,7 +606,7 @@ pub fn process_pdf_with_ocr_mem(
         form_field_names_by_page: native.form_field_names_by_page,
         invisible_text_by_page: native.invisible_text_by_page,
         repeated_lines_by_page,
-        hidden_text_by_page: native.hidden_text_by_page,
+        hidden_text_by_page,
         annotations: native.annotations,
         attached_files: native.attached_files,
         pages_with_tables: pages_with_tables.clone(),
@@ -595,6 +616,46 @@ pub fn process_pdf_with_ocr_mem(
         render_time_ms: fused.render_time_ms,
         ocr_time_ms: fused.ocr_time_ms,
     })
+}
+
+/// The pages' hidden text, native extraction's and the covered words OCR
+/// left out (`covered`, stretches by page). A page both counted keeps the
+/// larger count: OCR reads the words native extraction read where the
+/// rendering shows them, so the two counts usually describe the same
+/// stretches.
+fn with_covered_ocr_words(
+    native: Vec<PageHiddenText>,
+    covered: BTreeMap<u32, u32>,
+) -> Vec<PageHiddenText> {
+    let mut stretches: BTreeMap<u32, u32> = native
+        .into_iter()
+        .map(|hidden| (hidden.page, hidden.stretches))
+        .collect();
+    for (page, count) in covered {
+        let entry = stretches.entry(page).or_default();
+        *entry = (*entry).max(count);
+    }
+    stretches
+        .into_iter()
+        .filter(|&(_, count)| count > 0)
+        .map(|(page, stretches)| PageHiddenText { page, stretches })
+        .collect()
+}
+
+/// Records `removed` covered stretches for `page`, keeping the larger
+/// count when PDFium's text layer and OCR both left words out.
+fn count_covered(covered: &mut BTreeMap<u32, u32>, page: u32, removed: u32) {
+    if removed > 0 {
+        let entry = covered.entry(page).or_default();
+        *entry = (*entry).max(removed);
+    }
+}
+
+/// The mean confidence of `spans`, as the engine reports it; `None` when no
+/// span is left.
+fn mean_confidence(spans: &[super::OcrSpan]) -> Option<f32> {
+    (!spans.is_empty())
+        .then(|| spans.iter().map(|span| span.confidence).sum::<f32>() / spans.len() as f32)
 }
 
 fn route_after_native_recovery(
@@ -662,6 +723,8 @@ fn run_and_fuse_ocr_chunks<R, O>(
     native_candidates: &BTreeMap<u32, NativeFallbackCandidate>,
     fusion_routes: &BTreeMap<u32, OcrFusionRoute>,
     native_repeated: &BTreeMap<u32, Vec<String>>,
+    covers: &BTreeMap<u32, PageCovers>,
+    covered_stretches: &mut BTreeMap<u32, u32>,
     mut recognition: Option<&mut Vec<OcrPage>>,
     repeat_evidence: Option<&mut Vec<OcrRepeatEvidence>>,
 ) -> Result<FusedPages, OcrPipelineError>
@@ -689,6 +752,16 @@ where
         ocr_time_ms = ocr_time_ms.saturating_add(run.ocr_time_ms);
         pages.extend(run.pages.into_iter().map(|mut page| {
             page.rendered.release_pixels();
+            // Words a covering annotation hides leave the spans before
+            // fusion, the repeat evidence and the retained recognition
+            // see them, as they leave native extraction.
+            if let Some(covers) = covers.get(&page.ocr.page_number) {
+                let removed = drop_covered_words(&mut page.ocr.spans, covers, &page.rendered);
+                if removed > 0 {
+                    count_covered(covered_stretches, page.ocr.page_number, removed);
+                    page.ocr.mean_confidence = mean_confidence(&page.ocr.spans);
+                }
+            }
             page
         }));
     }
@@ -1343,6 +1416,8 @@ mod tests {
             &BTreeMap::new(),
             &routes,
             &BTreeMap::new(),
+            &BTreeMap::new(),
+            &mut BTreeMap::new(),
             Some(&mut recognition),
             None,
         )
@@ -1497,6 +1572,8 @@ mod tests {
             &BTreeMap::new(),
             &routes,
             &BTreeMap::new(),
+            &BTreeMap::new(),
+            &mut BTreeMap::new(),
             Some(&mut recognition),
             None,
         )
@@ -1565,6 +1642,8 @@ mod tests {
                 &BTreeMap::new(),
                 &routes,
                 &BTreeMap::new(),
+                &BTreeMap::new(),
+                &mut BTreeMap::new(),
                 None,
                 evidence,
             )
@@ -1637,11 +1716,24 @@ mod tests {
             &BTreeMap::new(),
             &BTreeMap::from([(1, OcrFusionRoute::FullPage)]),
             &BTreeMap::new(),
+            &BTreeMap::new(),
+            &mut BTreeMap::new(),
             None,
             Some(&mut evidence),
         )
         .unwrap();
         assert!(evidence.is_empty());
+    }
+
+    #[test]
+    fn covered_ocr_words_count_where_native_extraction_counted_fewer() {
+        let hidden = |page, stretches| PageHiddenText { page, stretches };
+        let native = vec![hidden(1, 3), hidden(4, 1)];
+        let covered = BTreeMap::from([(1, 2), (2, 0), (3, 2), (4, 5)]);
+        assert_eq!(
+            with_covered_ocr_words(native, covered),
+            vec![hidden(1, 3), hidden(3, 2), hidden(4, 5)]
+        );
     }
 
     #[test]

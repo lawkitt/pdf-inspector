@@ -1,0 +1,381 @@
+//! Words OCR reads under a covering annotation, left out as native
+//! extraction leaves them out.
+//!
+//! Native extraction drops the words an unapplied `/Redact`, an opaque
+//! filled `/Square` or a dark `/Highlight` covers (`annotation_covers`). A
+//! page routed to OCR is read from its rendering instead, and the rendering
+//! does not always hide them: highlights are left out of OCR renders with
+//! the other comment markup (`comment_annotations`), and a `/Redact` without
+//! an appearance stream draws nothing. [`drop_covered_words`] holds every
+//! recognized span to the same rule, word by word, before the spans reach
+//! fusion, the repeat evidence or the retained recognition.
+
+use crate::extractor::PageCovers;
+use crate::text_utils::is_rtl_text;
+use crate::TextItem;
+
+use super::{ImagePoint, ImageQuad, OcrSpan, RenderedPage};
+
+/// Removes from `spans` the words `covers` hides, splitting a span around
+/// them, and returns how many stretches it removed: covered words with no
+/// kept word between them, in the spans' order, count once.
+///
+/// A span's polygon is not split by the engine, so each word's box is
+/// estimated from its share of the span's characters along the polygon's
+/// top and bottom edges (from the first point to the second, and from the
+/// fourth to the third; reversed for right-to-left text), then mapped to the
+/// page's user space through the render's transform. A kept part of a span
+/// keeps its text exactly as recognized, its polygon cut the same way.
+pub(crate) fn drop_covered_words(
+    spans: &mut Vec<OcrSpan>,
+    covers: &PageCovers,
+    rendered: &RenderedPage,
+) -> u32 {
+    let mut stretches = 0u32;
+    let mut in_stretch = false;
+    let mut kept = Vec::with_capacity(spans.len());
+    for span in spans.drain(..) {
+        let words = word_ranges(&span.text);
+        if words.is_empty() {
+            kept.push(span);
+            continue;
+        }
+        let total = span.text.chars().count() as f32;
+        let rtl = is_rtl_text(std::iter::once(span.text.as_str()));
+        let share = |start: usize, end: usize| {
+            let (a, b) = (start as f32 / total, end as f32 / total);
+            if rtl {
+                (1.0 - b, 1.0 - a)
+            } else {
+                (a, b)
+            }
+        };
+        let covered: Vec<bool> = words
+            .iter()
+            .map(|word| {
+                let (a, b) = share(word.chars.0, word.chars.1);
+                covers.covers_ocr_word(page_box(&cut(&span.polygon, a, b), rendered))
+            })
+            .collect();
+        if !covered.contains(&true) {
+            in_stretch = false;
+            kept.push(span);
+            continue;
+        }
+        let mut index = 0;
+        while index < words.len() {
+            let run_covered = covered[index];
+            let first = index;
+            while index < words.len() && covered[index] == run_covered {
+                index += 1;
+            }
+            let last = index - 1;
+            if run_covered {
+                if !in_stretch {
+                    stretches = stretches.saturating_add(1);
+                }
+                in_stretch = true;
+                continue;
+            }
+            in_stretch = false;
+            let (a, b) = share(words[first].chars.0, words[last].chars.1);
+            kept.push(OcrSpan {
+                text: span.text[words[first].bytes.0..words[last].bytes.1].to_string(),
+                polygon: cut(&span.polygon, a, b),
+                confidence: span.confidence,
+                orientation_degrees: span.orientation_degrees,
+            });
+        }
+    }
+    *spans = kept;
+    stretches
+}
+
+/// Removes from `items`, the words PDFium recovered from the page's text
+/// layer (one word each, its box in the page's user space), those `covers`
+/// hides, and returns how many stretches it removed, counted as
+/// [`drop_covered_words`] counts them. The layer's colours are not read,
+/// so its text is taken as black.
+pub(crate) fn drop_covered_items(items: &mut Vec<TextItem>, covers: &PageCovers) -> u32 {
+    let mut stretches = 0u32;
+    let mut in_stretch = false;
+    items.retain(|item| {
+        let covered =
+            covers.covers_ocr_word([item.x, item.y, item.x + item.width, item.y + item.height]);
+        if covered && !in_stretch {
+            stretches = stretches.saturating_add(1);
+        }
+        in_stretch = covered;
+        !covered
+    });
+    stretches
+}
+
+/// One whitespace-separated word: its byte range and its character range
+/// in the span's text.
+struct WordRange {
+    bytes: (usize, usize),
+    chars: (usize, usize),
+}
+
+fn word_ranges(text: &str) -> Vec<WordRange> {
+    let mut words = Vec::new();
+    let mut start: Option<(usize, usize)> = None;
+    let mut chars = 0usize;
+    for (byte, ch) in text.char_indices() {
+        if ch.is_whitespace() {
+            if let Some((b, c)) = start.take() {
+                words.push(WordRange {
+                    bytes: (b, byte),
+                    chars: (c, chars),
+                });
+            }
+        } else if start.is_none() {
+            start = Some((byte, chars));
+        }
+        chars += 1;
+    }
+    if let Some((b, c)) = start {
+        words.push(WordRange {
+            bytes: (b, text.len()),
+            chars: (c, chars),
+        });
+    }
+    words
+}
+
+/// The part of `quad` between fractions `a` and `b` of its length, taken
+/// along the edge from point 0 to point 1 and the edge from point 3 to
+/// point 2.
+fn cut(quad: &ImageQuad, a: f32, b: f32) -> ImageQuad {
+    let [p0, p1, p2, p3] = quad.points;
+    let lerp = |from: ImagePoint, to: ImagePoint, t: f32| {
+        ImagePoint::new(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t)
+    };
+    ImageQuad::new([
+        lerp(p0, p1, a),
+        lerp(p0, p1, b),
+        lerp(p3, p2, b),
+        lerp(p3, p2, a),
+    ])
+}
+
+/// The axis-aligned box of `quad` in the page's user space, as
+/// `[left, bottom, right, top]`.
+fn page_box(quad: &ImageQuad, rendered: &RenderedPage) -> [f32; 4] {
+    let mut bounds = [
+        f32::INFINITY,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        f32::NEG_INFINITY,
+    ];
+    for point in quad.points {
+        let page = rendered.pixel_to_page(f64::from(point.x), f64::from(point.y));
+        bounds[0] = bounds[0].min(page.x);
+        bounds[1] = bounds[1].min(page.y);
+        bounds[2] = bounds[2].max(page.x);
+        bounds[3] = bounds[3].max(page.y);
+    }
+    bounds
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vision::{PageTransform, RenderPixelFormat};
+
+    /// A 600 x 800 pt page rendered at 300 x 400 px: one pixel is two
+    /// points, and pixel `y` grows down from the page's top.
+    fn rendered() -> RenderedPage {
+        let transform =
+            PageTransform::from_corners(300, 400, (0.0, 800.0), (600.0, 800.0), (0.0, 0.0))
+                .unwrap();
+        RenderedPage::new(
+            1,
+            600.0,
+            800.0,
+            300,
+            400,
+            900,
+            RenderPixelFormat::Rgb8,
+            vec![255; 900 * 400],
+            transform,
+        )
+        .unwrap()
+    }
+
+    /// A span of `text` at 10 px a character from pixel `x`, 10 px tall
+    /// from pixel `y`.
+    fn span(text: &str, x: f32, y: f32) -> OcrSpan {
+        let right = x + 10.0 * text.chars().count() as f32;
+        OcrSpan {
+            text: text.to_string(),
+            polygon: ImageQuad::new([
+                ImagePoint::new(x, y),
+                ImagePoint::new(right, y),
+                ImagePoint::new(right, y + 10.0),
+                ImagePoint::new(x, y + 10.0),
+            ]),
+            confidence: 0.9,
+            orientation_degrees: None,
+        }
+    }
+
+    /// The page-space box of pixels `x0..x1` across `y..y + 10`.
+    fn area(x0: f32, x1: f32, y: f32) -> [f32; 4] {
+        [
+            x0 * 2.0,
+            800.0 - (y + 10.0) * 2.0,
+            x1 * 2.0,
+            800.0 - y * 2.0,
+        ]
+    }
+
+    fn texts(spans: &[OcrSpan]) -> Vec<&str> {
+        spans.iter().map(|span| span.text.as_str()).collect()
+    }
+
+    #[test]
+    fn a_covered_word_leaves_its_span_split_around_it() {
+        // "secret" is characters 5..11 of the span, pixels 60..120.
+        let covers = PageCovers::for_test(&[(area(60.0, 120.0, 10.0), None)]);
+        let mut spans = vec![span("lead secret  tail", 10.0, 10.0)];
+        assert_eq!(drop_covered_words(&mut spans, &covers, &rendered()), 1);
+        assert_eq!(texts(&spans), ["lead", "tail"]);
+        assert_eq!(spans[0].polygon.points[0], ImagePoint::new(10.0, 10.0));
+        assert_eq!(spans[0].polygon.points[2], ImagePoint::new(50.0, 20.0));
+        assert_eq!(spans[1].polygon.points[0], ImagePoint::new(140.0, 10.0));
+        assert_eq!(spans[1].polygon.points[2], ImagePoint::new(180.0, 20.0));
+        assert!(spans.iter().all(|span| span.confidence == 0.9));
+    }
+
+    #[test]
+    fn kept_words_between_parts_keep_their_spacing() {
+        let covers = PageCovers::for_test(&[(area(10.0, 50.0, 10.0), None)]);
+        let mut spans = vec![span("gone a  b", 10.0, 10.0)];
+        assert_eq!(drop_covered_words(&mut spans, &covers, &rendered()), 1);
+        assert_eq!(texts(&spans), ["a  b"]);
+    }
+
+    #[test]
+    fn a_word_under_less_than_half_a_mark_stays() {
+        // "secret" spans pixels 60..120; the mark holds 29 of its 60.
+        let covers = PageCovers::for_test(&[(area(91.0, 130.0, 10.0), None)]);
+        let mut spans = vec![span("lead secret tail", 10.0, 10.0)];
+        assert_eq!(drop_covered_words(&mut spans, &covers, &rendered()), 0);
+        assert_eq!(texts(&spans), ["lead secret tail"]);
+    }
+
+    #[test]
+    fn covered_words_with_nothing_kept_between_count_once() {
+        // Two whole lines under one mark, then a kept line, then a third
+        // covered line: two stretches.
+        let covers = PageCovers::for_test(&[
+            ([0.0, 700.0, 600.0, 800.0], None),
+            (area(0.0, 300.0, 100.0), None),
+        ]);
+        let mut spans = vec![
+            span("first line", 10.0, 10.0),
+            span("second line", 10.0, 30.0),
+            span("kept", 10.0, 70.0),
+            span("third", 10.0, 100.0),
+            span("   ", 10.0, 120.0),
+        ];
+        assert_eq!(drop_covered_words(&mut spans, &covers, &rendered()), 2);
+        assert_eq!(texts(&spans), ["kept", "   "]);
+    }
+
+    #[test]
+    fn a_light_highlight_keeps_its_words_and_a_dark_one_does_not() {
+        let mut spans = vec![span("lead word tail", 10.0, 10.0)];
+        let light = PageCovers::for_test(&[(area(60.0, 100.0, 10.0), Some([255, 255, 0]))]);
+        assert_eq!(drop_covered_words(&mut spans, &light, &rendered()), 0);
+        assert_eq!(texts(&spans), ["lead word tail"]);
+        let dark = PageCovers::for_test(&[(area(60.0, 100.0, 10.0), Some([0, 0, 128]))]);
+        assert_eq!(drop_covered_words(&mut spans, &dark, &rendered()), 1);
+        assert_eq!(texts(&spans), ["lead", "tail"]);
+    }
+
+    #[test]
+    fn right_to_left_words_are_placed_from_the_right() {
+        // The first word read is the rightmost: pixels 70..110 of 10..110.
+        let covers = PageCovers::for_test(&[(area(70.0, 110.0, 10.0), None)]);
+        let mut spans = vec![span("אבגד הוזח", 10.0, 10.0)];
+        assert_eq!(drop_covered_words(&mut spans, &covers, &rendered()), 1);
+        assert_eq!(texts(&spans), ["הוזח"]);
+        let [left, right, ..] = spans[0].polygon.points;
+        assert!((left.x - 10.0).abs() < 1e-3 && (right.x - 50.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn recovered_words_under_a_mark_leave_and_count_by_stretch() {
+        let word = |text: &str, x: f32| TextItem {
+            text: text.to_string(),
+            x,
+            y: 700.0,
+            width: 30.0,
+            height: 10.0,
+            font: "PDFium native text".to_string(),
+            font_tag: String::new(),
+            legacy_symbol_rewrite: false,
+            font_size: 10.0,
+            page: 1,
+            is_bold: false,
+            is_italic: false,
+            font_weight: None,
+            bold_source: None,
+            fixed_pitch: None,
+            fill_color: None,
+            stroke_color: None,
+            render_mode: None,
+            is_underline: false,
+            is_strikeout: false,
+            layout_strikeout: false,
+            rotation: 0.0,
+            advance_known: true,
+            item_type: crate::types::ItemType::Text,
+            mcid: None,
+            baseline_shift: 0.0,
+        };
+        let covers = PageCovers::for_test(&[([95.0, 695.0, 175.0, 715.0], None)]);
+        let mut items = vec![
+            word("lead", 50.0),
+            word("one", 100.0),
+            word("two", 140.0),
+            word("tail", 200.0),
+        ];
+        assert_eq!(drop_covered_items(&mut items, &covers), 1);
+        let kept: Vec<_> = items.iter().map(|item| item.text.as_str()).collect();
+        assert_eq!(kept, ["lead", "tail"]);
+    }
+
+    #[test]
+    fn word_ranges_track_bytes_and_characters() {
+        let words = word_ranges("  ab  вгд e ");
+        let spans: Vec<_> = words.iter().map(|w| (w.bytes, w.chars)).collect();
+        assert_eq!(
+            spans,
+            vec![((2, 4), (2, 4)), ((6, 12), (6, 9)), ((13, 14), (10, 11))]
+        );
+    }
+
+    #[test]
+    fn cut_takes_a_share_of_both_long_edges() {
+        let quad = ImageQuad::new([
+            ImagePoint::new(0.0, 0.0),
+            ImagePoint::new(100.0, 0.0),
+            ImagePoint::new(100.0, 10.0),
+            ImagePoint::new(0.0, 10.0),
+        ]);
+        let part = cut(&quad, 0.25, 0.5);
+        assert_eq!(
+            part.points,
+            [
+                ImagePoint::new(25.0, 0.0),
+                ImagePoint::new(50.0, 0.0),
+                ImagePoint::new(50.0, 10.0),
+                ImagePoint::new(25.0, 10.0),
+            ]
+        );
+    }
+}
