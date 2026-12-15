@@ -7,11 +7,14 @@
 //! A glyph's advance is the one the run's width already sums
 //! (`compute_string_width_ts`): its width from the font's metrics times the
 //! `Tf` size, plus the character spacing, plus the word spacing after a
-//! space code, along the run's matrix and horizontal scaling. Its box spans
-//! what it paints: its width, or its advance when its width is zero (a
-//! space, a combining mark set with character spacing). A run whose font
-//! carries no width metrics records none, and its characters keep their
-//! equal share.
+//! single-byte space code, along the run's matrix and horizontal scaling.
+//! Its box spans what it paints: its width, or its advance when its width
+//! is zero (a space, a combining mark set with character spacing), from a
+//! quarter of its em under its baseline to an em over it, as runs are
+//! judged. A run whose font carries no width metrics records none, and its
+//! characters keep their equal share; under an ActualText span such a show
+//! records its codes' equal shares of its estimated advance instead
+//! ([`estimate_glyphs`]), so every glyph the span paints is placed.
 //!
 //! Recorded only on a page with a covering mark, and decoded code by code
 //! on a copy of the CMap decisions, so the text extracted is the same as on
@@ -21,17 +24,21 @@ use std::collections::HashMap;
 
 use lopdf::{Object, StringFormat};
 
+use super::text_paint::RunPaint;
 use crate::text_utils::expand_ligatures;
 use crate::types::FontWidthInfo;
 
 /// One glyph of a run: the text its code decodes to (empty when it is not
-/// decoded, as under an ActualText span) and the stretch of page x it
-/// paints.
+/// decoded, as under an ActualText span), the box of page space it paints,
+/// and, under an ActualText span, whose shows may differ, its own paint.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct GlyphBox {
     pub(crate) text: String,
     pub(crate) left: f32,
     pub(crate) right: f32,
+    pub(crate) bottom: f32,
+    pub(crate) top: f32,
+    pub(crate) paint: Option<RunPaint>,
 }
 
 /// The glyph boxes of the items that carry them, by item index.
@@ -51,18 +58,61 @@ pub(crate) fn append_glyphs(into: &mut ItemGlyphs, glyphs: ItemGlyphs, base: usi
 /// a character, which glyph boxes ignore).
 pub(crate) type DecodeCode<'d> = dyn FnMut(&Object) -> Option<(String, bool)> + 'd;
 
-/// The pen of one show operator, in the units of its run's width.
+/// Where a show's pen moves across the page, in the units of its run's
+/// width.
+#[derive(Clone, Copy)]
+struct Baseline {
+    /// Page x and y of the pen before the show's first glyph.
+    origin: [f32; 2],
+    /// Page x and y per unscaled text-space unit of advance: the horizontal
+    /// scaling times the run matrix's `a` and `b`.
+    step: [f32; 2],
+    /// The em in page units: the `Tf` size along the matrix's y axis.
+    em: f32,
+    paint: Option<RunPaint>,
+}
+
+impl Baseline {
+    fn new(size: f32, combined: &[f32; 6], horizontal_scale: f32, paint: Option<RunPaint>) -> Self {
+        Baseline {
+            origin: [combined[4], combined[5]],
+            step: [
+                horizontal_scale * combined[0],
+                horizontal_scale * combined[1],
+            ],
+            em: size.abs() * combined[2].hypot(combined[3]),
+            paint,
+        }
+    }
+
+    /// The box of a glyph painting `from..to` along the pen.
+    fn glyph(&self, text: String, from: f32, to: f32) -> GlyphBox {
+        let at = |pen: f32| {
+            [
+                self.origin[0] + pen * self.step[0],
+                self.origin[1] + pen * self.step[1],
+            ]
+        };
+        let (a, b) = (at(from), at(to));
+        GlyphBox {
+            text,
+            left: a[0].min(b[0]),
+            right: a[0].max(b[0]),
+            bottom: a[1].min(b[1]) - 0.25 * self.em,
+            top: a[1].max(b[1]) + self.em,
+            paint: self.paint,
+        }
+    }
+}
+
+/// The pen of one show operator.
 #[derive(Clone, Copy)]
 pub(crate) struct GlyphPen<'a> {
     font: &'a FontWidthInfo,
     size: f32,
     char_spacing: f32,
     word_spacing: f32,
-    /// Page x of the pen before the operator's first glyph.
-    origin_x: f32,
-    /// Page x per unscaled text-space unit of advance: the horizontal
-    /// scaling times the run matrix's `a`.
-    step: f32,
+    line: Baseline,
 }
 
 impl<'a> GlyphPen<'a> {
@@ -83,9 +133,14 @@ impl<'a> GlyphPen<'a> {
             size,
             char_spacing,
             word_spacing,
-            origin_x: combined[4],
-            step: horizontal_scale * combined[0],
+            line: Baseline::new(size, combined, horizontal_scale, None),
         })
+    }
+
+    /// The pen with each glyph's box carrying `paint`.
+    pub(crate) fn painted(mut self, paint: RunPaint) -> Self {
+        self.line.paint = Some(paint);
+        self
     }
 
     /// Append the boxes of the glyphs `raw` shows from `start_ts` (text
@@ -100,9 +155,10 @@ impl<'a> GlyphPen<'a> {
         let code_len = if self.font.is_cid { 2 } else { 1 };
         let mut pen = start_ts;
         for code in raw.chunks_exact(code_len) {
+            // Word spacing applies to the single-byte code 32 only, never
+            // to a two-byte code (ISO 32000-1, 9.3.3).
             let (key, space) = if self.font.is_cid {
-                let cid = u16::from_be_bytes([code[0], code[1]]);
-                (cid, cid == 32)
+                (u16::from_be_bytes([code[0], code[1]]), false)
             } else {
                 (u16::from(code[0]), code[0] == b' ')
             };
@@ -116,10 +172,6 @@ impl<'a> GlyphPen<'a> {
                 * self.size;
             let advance = width + self.char_spacing + if space { self.word_spacing } else { 0.0 };
             let paints = if width != 0.0 { width } else { advance };
-            let (a, b) = (
-                self.origin_x + pen * self.step,
-                self.origin_x + (pen + paints) * self.step,
-            );
             let text = decode
                 .as_mut()
                 .and_then(|decode| {
@@ -127,13 +179,71 @@ impl<'a> GlyphPen<'a> {
                         .map(|(text, _)| expand_ligatures(&text))
                 })
                 .unwrap_or_default();
-            out.push(GlyphBox {
-                text,
-                left: a.min(b),
-                right: a.max(b),
-            });
+            out.push(self.line.glyph(text, pen, pen + paints));
             pen += advance;
         }
+    }
+}
+
+/// Append the boxes of the `codes` glyphs `raw` paints under an ActualText
+/// span, each in `paint`: measured when `font` has width metrics and is
+/// written left to right, else an equal share of `advance_ts`, the show's
+/// estimated advance (see [`estimate_glyphs`]). `spacing` is `Tc` and `Tw`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn record_span_show(
+    font: Option<&FontWidthInfo>,
+    raw: &[u8],
+    codes: usize,
+    advance_ts: f32,
+    size: f32,
+    spacing: [f32; 2],
+    combined: &[f32; 6],
+    horizontal_scale: f32,
+    paint: RunPaint,
+    out: &mut Vec<GlyphBox>,
+) {
+    match font.and_then(|font| {
+        GlyphPen::new(
+            font,
+            size,
+            spacing[0],
+            spacing[1],
+            combined,
+            horizontal_scale,
+        )
+    }) {
+        Some(pen) => pen.painted(paint).measure(raw, 0.0, None, out),
+        None => estimate_glyphs(
+            codes,
+            advance_ts,
+            size,
+            combined,
+            horizontal_scale,
+            paint,
+            out,
+        ),
+    }
+}
+
+/// Append the boxes of `codes` glyphs a show paints with no width metrics
+/// for its font, or written top to bottom: each an equal share of the
+/// show's estimated advance `advance_ts` (text space, unscaled) through
+/// `combined` and `horizontal_scale`, carrying `paint`. Under an ActualText
+/// span, so that a mark over such a glyph still takes the replacement.
+pub(crate) fn estimate_glyphs(
+    codes: usize,
+    advance_ts: f32,
+    size: f32,
+    combined: &[f32; 6],
+    horizontal_scale: f32,
+    paint: RunPaint,
+    out: &mut Vec<GlyphBox>,
+) {
+    let line = Baseline::new(size, combined, horizontal_scale, Some(paint));
+    let share = advance_ts / codes.max(1) as f32;
+    for i in 0..codes {
+        let from = i as f32 * share;
+        out.push(line.glyph(String::new(), from, from + share));
     }
 }
 
@@ -250,6 +360,45 @@ mod tests {
         let boxes = boxes_of(b"Wi", pen);
         assert!((boxes[0].left - 190.56).abs() < 1e-3 && boxes[0].right == 200.0);
         assert!((boxes[1].left - 188.34).abs() < 1e-3);
+        // A quarter em under the baseline to an em over it.
+        assert!(boxes[0].bottom == 697.5 && boxes[0].top == 710.0);
+    }
+
+    #[test]
+    fn a_two_byte_code_32_takes_no_word_spacing() {
+        let mut font = helvetica_ish();
+        font.is_cid = true;
+        font.widths = [(32u16, 250u16), (65, 500)].into_iter().collect();
+        let combined = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+        let pen = GlyphPen::new(&font, 10.0, 0.0, 5.0, &combined, 1.0).unwrap();
+        let mut out = Vec::new();
+        pen.measure(&[0, 32, 0, 65], 0.0, None, &mut out);
+        // The space paints 2.5 and the A starts right after it.
+        assert!((out[1].left - 2.5).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_show_with_no_metrics_shares_its_estimated_advance() {
+        let paint = RunPaint {
+            fill_color: Some([255, 0, 0]),
+            stroke_color: None,
+            render_mode: 0,
+        };
+        // Two lines apart: the second show's boxes sit on its own baseline.
+        let mut out = Vec::new();
+        estimate_glyphs(
+            4,
+            20.0,
+            10.0,
+            &[1.0, 0.0, 0.0, 1.0, 50.0, 670.0],
+            1.0,
+            paint,
+            &mut out,
+        );
+        assert_eq!(out.len(), 4);
+        assert!(out[3].left == 65.0 && out[3].right == 70.0);
+        assert!(out[0].bottom == 667.5 && out[0].top == 680.0);
+        assert_eq!(out[2].paint, Some(paint));
     }
 
     fn glyph(text: &str, left: f32, right: f32) -> GlyphBox {
@@ -257,6 +406,9 @@ mod tests {
             text: text.into(),
             left,
             right,
+            bottom: 0.0,
+            top: 10.0,
+            paint: None,
         }
     }
 

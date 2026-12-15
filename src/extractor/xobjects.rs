@@ -285,6 +285,7 @@ pub(crate) fn extract_form_xobject_text(
     inherited_render_mode: i32,
     inherited_text_rise: f32,
     inherited_horizontal_scale: f32,
+    inherited_spacing: [f32; 2],
     inherited_text_paint: TextPaint,
     inherited_fill_is_white: bool,
     cmap_decisions: &mut CMapDecisionCache,
@@ -306,6 +307,7 @@ pub(crate) fn extract_form_xobject_text(
         inherited_render_mode,
         inherited_text_rise,
         inherited_horizontal_scale,
+        inherited_spacing,
         inherited_text_paint,
         inherited_fill_is_white,
         cmap_decisions,
@@ -331,6 +333,7 @@ fn extract_form_xobject_text_inner(
     inherited_render_mode: i32,
     inherited_text_rise: f32,
     inherited_horizontal_scale: f32,
+    inherited_spacing: [f32; 2],
     inherited_text_paint: TextPaint,
     inherited_fill_is_white: bool,
     cmap_decisions: &mut CMapDecisionCache,
@@ -513,10 +516,10 @@ fn extract_form_xobject_text_inner(
     // current line, not to the position left by the last show operator.
     let mut line_matrix = [1.0f32, 0.0, 0.0, 1.0, 0.0, 0.0];
     let mut text_leading: f32 = 0.0; // TL parameter (text-space units)
-    let mut char_spacing: f32 = 0.0; // Tc parameter
-    let mut word_spacing: f32 = 0.0; // Tw parameter
-                                     // Ts parameter (baseline shift, unscaled). Text state is graphics state,
-                                     // so a form starts with the rise in force where it was invoked.
+
+    // Tc, Tw and Tz: text state is graphics state, so a form starts with
+    // those in force where it was invoked.
+    let [mut char_spacing, mut word_spacing] = inherited_spacing;
     let mut horizontal_scale: f32 = inherited_horizontal_scale;
     let mut pending_space: Option<PendingSpace> = None;
     let mut pending_word_gaps: Option<PendingWordGaps> = None;
@@ -649,6 +652,7 @@ fn extract_form_xobject_text_inner(
                                         text_rendering_mode,
                                         text_rise,
                                         horizontal_scale,
+                                        [char_spacing, word_spacing],
                                         text_paint.clone(),
                                         fill_is_white,
                                         cmap_decisions,
@@ -1839,6 +1843,7 @@ mod tests {
             0,
             0.0,
             1.0,
+            [0.0, 0.0],
             TextPaint::default(),
             false,
             &mut CMapDecisionCache::new(),
@@ -2983,6 +2988,27 @@ BT 3 Tr /F1 12 Tf 0 1 -1 0 240 100 Tm [(ALSO) -3000 (HIDDEN)] TJ ET";
         let inner = find(&items, "inner");
         assert!((outer.y - 500.0).abs() < 0.1, "outer y = {}", outer.y);
         assert!((inner.y - 405.0).abs() < 0.1, "inner y = {}", inner.y);
+    }
+
+    #[test]
+    fn forms_inherit_the_character_and_word_spacing_they_are_invoked_with() {
+        // `2 Tc 3 Tw` set by the page stream before `Do`: text state is
+        // graphics state, so the form's runs, and the form it invokes, are
+        // spaced by it. `(A B)` advances 3 glyphs x 600/1000 x 12pt = 21.6,
+        // plus 3 x Tc 2, plus Tw 3 after the space: the next run starts at
+        // 130.6, not 121.6.
+        let (doc, page_id) = doc_with_page_and_forms(
+            b"BT 2 Tc 3 Tw ET q /X1 Do Q",
+            &[
+                b"BT /F1 12 Tf 1 0 0 1 100 500 Tm (A B) Tj (X) Tj ET q /X2 Do Q",
+                b"BT /F1 12 Tf 1 0 0 1 100 400 Tm (C D) Tj (Y) Tj ET",
+            ],
+        );
+        let (items, _) = extract_page(&doc, page_id, false);
+        for text in ["X", "Y"] {
+            let item = find(&items, text);
+            assert!((item.x - 130.6).abs() < 0.1, "{text} x = {}", item.x);
+        }
     }
 
     #[test]
