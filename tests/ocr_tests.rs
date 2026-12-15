@@ -533,13 +533,13 @@ fn a_redacted_word_of_an_ocr_layer_stays_out_in_auto_mode() {
     let result = process_pdf_with_ocr_mem(&bytes, options).unwrap();
     eprintln!("{}", result.markdown);
 
-    let shown = words_of(&result.markdown);
-    assert!(!shown.iter().any(|word| word.contains("three")));
-    assert!(!recognized_words(&result)
-        .iter()
-        .any(|word| word.contains("three")));
+    // Small models read spaces into these long words ("o crlayert w o"),
+    // so the words are looked for with the spaces taken out.
+    let shown = words_of(&result.markdown).concat();
+    assert!(!shown.contains("three"));
+    assert!(!recognized_words(&result).concat().contains("three"));
     for word in ["ocrlayerone", "ocrlayertwo", "ocrlayerseven"] {
-        assert!(shown.iter().any(|w| w == word), "{word} lost");
+        assert!(shown.contains(word), "{word} lost");
     }
     assert_eq!(
         result.hidden_text_by_page,
