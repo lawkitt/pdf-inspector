@@ -104,22 +104,81 @@ pub(crate) fn drop_covered_words(
 }
 
 /// Removes from `items`, the words PDFium recovered from the page's text
-/// layer (one word each, its box in the page's user space), those `covers`
-/// hides, and returns how many stretches it removed, counted as
-/// [`drop_covered_words`] counts them. The layer's colours are not read,
-/// so its text is taken as black.
+/// layer (its box in the page's user space), what `covers` hides, and
+/// returns how many stretches it removed, counted as [`drop_covered_words`]
+/// counts them. The layer's colours are not read, so its text is taken as
+/// black.
+///
+/// An item is cut at whitespace only, so two runs shown with nothing
+/// between them (`(Account:) Tj (1234) Tj`) come as one, where native
+/// extraction judges each run's words alone. An item a mark covers as a
+/// word leaves whole; otherwise each character whose share of the item's
+/// box (placed from the right for right-to-left text) a mark covers as a
+/// word leaves, and the item is split around it. This is stricter than
+/// native extraction for a word partly under a mark, and only ever drops
+/// characters under one.
 pub(crate) fn drop_covered_items(items: &mut Vec<TextItem>, covers: &PageCovers) -> u32 {
     let mut stretches = 0u32;
     let mut in_stretch = false;
-    items.retain(|item| {
-        let covered =
-            covers.covers_ocr_word([item.x, item.y, item.x + item.width, item.y + item.height]);
-        if covered && !in_stretch {
-            stretches = stretches.saturating_add(1);
+    let mut kept = Vec::with_capacity(items.len());
+    for item in items.drain(..) {
+        let chars: Vec<char> = item.text.chars().collect();
+        let whole = [item.x, item.y, item.x + item.width, item.y + item.height];
+        let n = chars.len() as f32;
+        let rtl = is_rtl_text(std::iter::once(item.text.as_str()));
+        let share = |start: usize, end: usize| {
+            let (a, b) = (start as f32 / n, end as f32 / n);
+            if rtl {
+                (1.0 - b, 1.0 - a)
+            } else {
+                (a, b)
+            }
+        };
+        let covered: Vec<bool> = if chars.is_empty() || covers.covers_ocr_word(whole) {
+            vec![covers.covers_ocr_word(whole); chars.len().max(1)]
+        } else {
+            (0..chars.len())
+                .map(|i| {
+                    let (a, b) = share(i, i + 1);
+                    covers.covers_ocr_word([
+                        item.x + item.width * a,
+                        item.y,
+                        item.x + item.width * b,
+                        item.y + item.height,
+                    ])
+                })
+                .collect()
+        };
+        if !covered.contains(&true) {
+            in_stretch = false;
+            kept.push(item);
+            continue;
         }
-        in_stretch = covered;
-        !covered
-    });
+        let mut index = 0;
+        while index < covered.len() {
+            let run_covered = covered[index];
+            let first = index;
+            while index < covered.len() && covered[index] == run_covered {
+                index += 1;
+            }
+            if run_covered {
+                if !in_stretch {
+                    stretches = stretches.saturating_add(1);
+                }
+                in_stretch = true;
+                continue;
+            }
+            in_stretch = false;
+            let (a, b) = share(first, index);
+            kept.push(TextItem {
+                text: chars[first..index].iter().collect(),
+                x: item.x + item.width * a,
+                width: item.width * (b - a),
+                ..item.clone()
+            });
+        }
+    }
+    *items = kept;
     stretches
 }
 
@@ -390,13 +449,13 @@ mod tests {
         assert_eq!(drop_covered_words(&mut spans, &covers, &rendered()), 0);
     }
 
-    #[test]
-    fn recovered_words_under_a_mark_leave_and_count_by_stretch() {
-        let word = |text: &str, x: f32| TextItem {
+    /// A word PDFium recovered from a text layer, on the line at y 700.
+    fn recovered(text: &str, x: f32, width: f32) -> TextItem {
+        TextItem {
             text: text.to_string(),
             x,
             y: 700.0,
-            width: 30.0,
+            width,
             height: 10.0,
             font: "PDFium native text".to_string(),
             font_tag: String::new(),
@@ -419,7 +478,12 @@ mod tests {
             item_type: crate::types::ItemType::Text,
             mcid: None,
             baseline_shift: 0.0,
-        };
+        }
+    }
+
+    #[test]
+    fn recovered_words_under_a_mark_leave_and_count_by_stretch() {
+        let word = |text: &str, x: f32| recovered(text, x, 30.0);
         let covers = PageCovers::for_test(&[([95.0, 695.0, 175.0, 715.0], None)]);
         let mut items = vec![
             word("lead", 50.0),
@@ -430,6 +494,37 @@ mod tests {
         assert_eq!(drop_covered_items(&mut items, &covers), 1);
         let kept: Vec<_> = items.iter().map(|item| item.text.as_str()).collect();
         assert_eq!(kept, ["lead", "tail"]);
+    }
+
+    #[test]
+    fn a_recovered_item_is_split_around_the_characters_under_a_mark() {
+        // Two runs shown with nothing between them come as one item, ten
+        // points a character; the mark holds the number only.
+        let covers = PageCovers::for_test(&[([178.0, 695.0, 222.0, 715.0], None)]);
+        let mut items = vec![recovered("Account:1234", 100.0, 120.0)];
+        assert_eq!(drop_covered_items(&mut items, &covers), 1);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].text, "Account:");
+        assert_eq!((items[0].x.round(), items[0].width.round()), (100.0, 80.0));
+
+        // A mark over the middle keeps both ends, each where it was.
+        let covers = PageCovers::for_test(&[([138.0, 695.0, 182.0, 715.0], None)]);
+        let mut items = vec![recovered("abcdefghijkl", 100.0, 120.0)];
+        assert_eq!(drop_covered_items(&mut items, &covers), 1);
+        let kept: Vec<_> = items
+            .iter()
+            .map(|item| (item.text.as_str(), item.x.round(), item.width.round()))
+            .collect();
+        assert_eq!(kept, [("abcd", 100.0, 40.0), ("ijkl", 180.0, 40.0)]);
+
+        // Right-to-left text is placed from the right: its first
+        // characters are under a mark over the item's right end.
+        let covers = PageCovers::for_test(&[([178.0, 695.0, 222.0, 715.0], None)]);
+        let mut items = vec![recovered("אבגדהוזחטיכל", 100.0, 120.0)];
+        assert_eq!(drop_covered_items(&mut items, &covers), 1);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].text, "הוזחטיכל");
+        assert_eq!((items[0].x.round(), items[0].width.round()), (100.0, 80.0));
     }
 
     #[test]
