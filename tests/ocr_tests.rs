@@ -486,6 +486,103 @@ fn ocr_leaves_out_words_under_a_covering_annotation() {
     }
 }
 
+/// #1563: an unapplied redaction whose quads hold one word and whose
+/// appearance shows text of its own elsewhere in its wider `/Rect`. The
+/// appearance is not the page's text: the OCR render leaves it out, and the
+/// word under the quads stays out too.
+#[cfg(all(feature = "ocr", feature = "render-pdfium"))]
+#[test]
+fn a_redaction_s_appearance_text_stays_out_of_ocr() {
+    use lopdf::{Document, Object};
+
+    let Some(model_directory) = std::env::var_os(MODEL_DIRECTORY_ENV) else {
+        eprintln!("skipping OCR runtime test because {MODEL_DIRECTORY_ENV} is not set");
+        return;
+    };
+    let Some(_renderer) = load_renderer() else {
+        return;
+    };
+
+    let mut doc = Document::load_mem(
+        &std::fs::read("tests/fixtures/visibility/cover_redact_overlay.pdf").unwrap(),
+    )
+    .unwrap();
+    let redact = doc
+        .objects
+        .iter()
+        .find(|(_, object)| {
+            object.as_dict().is_ok_and(|d| {
+                d.get(b"Subtype")
+                    .is_ok_and(|s| matches!(s.as_name(), Ok(b"Redact")))
+            })
+        })
+        .map(|(&id, _)| id)
+        .unwrap();
+    let dict = doc.get_dictionary(redact).unwrap();
+    let r: Vec<f32> = dict
+        .get(b"Rect")
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_float().unwrap())
+        .collect();
+    let appearance = dict
+        .get(b"AP")
+        .and_then(Object::as_dict)
+        .and_then(|ap| ap.get(b"N"))
+        .and_then(Object::as_reference)
+        .unwrap();
+    let nums = |values: &[f32]| Object::Array(values.iter().map(|&v| v.into()).collect());
+    // The quads keep the word's box; the /Rect and the appearance grow up
+    // into the empty space above the line, where the appearance writes.
+    let rect = [r[0], r[1], r[2], r[3] + 26.0];
+    let dict = doc.get_dictionary_mut(redact).unwrap();
+    dict.set(
+        "QuadPoints",
+        nums(&[r[0], r[3], r[2], r[3], r[0], r[1], r[2], r[1]]),
+    );
+    dict.set("Rect", nums(&rect));
+    let Object::Stream(stream) = doc.get_object_mut(appearance).unwrap() else {
+        panic!("the appearance is a stream");
+    };
+    stream.dict.set("BBox", nums(&rect));
+    stream.set_plain_content(
+        format!(
+            "BT /F1 7 Tf 0 g {} {} Td (ovappearanceword) Tj ET",
+            r[0] + 1.0,
+            r[3] + 8.0
+        )
+        .into_bytes(),
+    );
+    let mut bytes = Vec::new();
+    doc.save_to(&mut bytes).unwrap();
+
+    let ocr = OcrOptions::new()
+        .mode(OcrMode::Force)
+        .model_directory(&model_directory)
+        .model_downloads(ModelDownloadPolicy::Offline);
+    let options = OcrPdfOptions {
+        model_manifest: test_manifest(),
+        retain_recognition: true,
+        ..OcrPdfOptions::new().ocr(ocr)
+    };
+    let result = process_pdf_with_ocr_mem(&bytes, options).unwrap();
+    eprintln!("{}", result.markdown);
+
+    // With the spaces small models read into long words taken out.
+    let shown = words_of(&result.markdown).concat();
+    let read = recognized_words(&result).concat();
+    // The appearance's word is clipped to the /Rect if it runs long.
+    for word in ["ovappearance", "ovwordunder"] {
+        assert!(!shown.contains(word), "{word} shown");
+        assert!(!read.contains(word), "{word} kept");
+    }
+    for word in ["ovleada", "ovtaila", "ovwordseen"] {
+        assert!(shown.contains(word), "{word} lost");
+    }
+}
+
 /// #1563: an unapplied redaction over one word of an invisible OCR layer on
 /// a scan. The scan still draws the word and PDFium still reads it, but
 /// neither OCR nor the text layer brings it back in Auto mode.

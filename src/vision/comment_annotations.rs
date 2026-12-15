@@ -7,7 +7,10 @@
 //! recognized into the page's Markdown. [`hide_comment_annotations`] returns
 //! a copy of the file in which those annotations carry the Hidden flag, so
 //! the renderer leaves them out while stamps, ink, links, form widgets and
-//! every other annotation are still drawn.
+//! every other annotation are still drawn. Unapplied redactions are hidden
+//! too: the text their appearance or `/OverlayText` shows is not the page's,
+//! and the words under them are left out of what OCR reads by the
+//! redaction's own area (`ocr_covers`), not by what it paints.
 //!
 //! The copy is the original file followed by one incremental update (PDF
 //! 32000-1, 7.5.6) that redefines the affected objects. Nothing before the
@@ -30,6 +33,10 @@ pub(crate) const COMMENT_SUBTYPES: [&[u8]; 7] = [
     b"StrikeOut",
     b"Squiggly",
 ];
+
+/// Annotation subtypes hidden from OCR renders that are not comments:
+/// unapplied redactions, whose appearance may show text of its own.
+const MARK_SUBTYPES: [&[u8]; 1] = [b"Redact"];
 
 /// Annotation flag bit 2 (PDF 32000-1, table 165): do not display or print.
 const HIDDEN_FLAG: i64 = 2;
@@ -239,7 +246,9 @@ fn is_comment(doc: &Document, dict: &Dictionary) -> bool {
     dict.get(b"Subtype")
         .and_then(|subtype| doc.dereference(subtype))
         .and_then(|(_, subtype)| subtype.as_name())
-        .is_ok_and(|subtype| COMMENT_SUBTYPES.contains(&subtype))
+        .is_ok_and(|subtype| {
+            COMMENT_SUBTYPES.contains(&subtype) || MARK_SUBTYPES.contains(&subtype)
+        })
 }
 
 /// `dict` with the Hidden flag added to its `/F` flags.
@@ -353,6 +362,7 @@ mod tests {
         annots.push(annot("Link", None));
         annots.push(annot("Widget", Some(4)));
         annots.push(annot("Square", None));
+        annots.push(annot("Redact", None));
         annots
     }
 
@@ -368,6 +378,7 @@ mod tests {
             ("Link".to_string(), 0),
             ("Widget".to_string(), 4),
             ("Square".to_string(), 0),
+            ("Redact".to_string(), 2),
         ]);
         expected
     }
