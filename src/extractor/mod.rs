@@ -140,18 +140,29 @@ pub(crate) use annotation_covers::PageCovers;
 /// The covering marks (see `annotation_covers`) of each of `pages`, given
 /// as 1-indexed page number and page object, that has any: what the OCR
 /// pipeline must keep out of the text it reads from the rendered page and
-/// from PDFium's text layer, as native extraction keeps it out.
+/// from PDFium's text layer, as native extraction keeps it out. The widget
+/// of a form field whose value a mark covers is one of them.
 #[cfg(all(feature = "ocr", not(target_arch = "wasm32")))]
 pub(crate) fn annotation_covers_by_page(
     doc: &Document,
     pages: impl IntoIterator<Item = (u32, ObjectId)>,
 ) -> std::collections::BTreeMap<u32, PageCovers> {
     let layers = OffLayers::read(doc);
-    pages
-        .into_iter()
-        .map(|(page, id)| (page, PageCovers::read(doc, id, page, &layers)))
+    let pages: Vec<(u32, ObjectId)> = pages.into_iter().collect();
+    let mut by_page: std::collections::BTreeMap<u32, PageCovers> = pages
+        .iter()
+        .map(|&(page, id)| (page, PageCovers::read(doc, id, page, &layers)))
         .filter(|(_, covers)| !covers.is_empty())
-        .collect()
+        .collect();
+    if !by_page.is_empty() {
+        let page_numbers: HashMap<ObjectId, u32> =
+            pages.iter().map(|&(page, id)| (id, page)).collect();
+        let (fields, _) = links::extract_form_fields_and_off(doc, &page_numbers);
+        for (page, covers) in &mut by_page {
+            covers.cover_fields(fields.iter().filter(|field| field.page == *page));
+        }
+    }
+    by_page
 }
 pub(crate) use page_box::{visible_page_box, PageBox};
 
