@@ -252,6 +252,29 @@ impl PageCovers {
         })
     }
 
+    /// Adds as a mark the widget box of each of `fields` (form field values,
+    /// as for [`Self::covers_field`]) that a mark covers. Native extraction
+    /// leaves out such a field's whole value even where the mark misses its
+    /// ink; OCR reads the value from the rendered widget, and is to leave
+    /// out all it reads there too.
+    #[cfg(all(feature = "ocr", not(target_arch = "wasm32")))]
+    pub(crate) fn cover_fields<'a>(&mut self, fields: impl IntoIterator<Item = &'a TextItem>) {
+        let covered: Vec<Cover> = fields
+            .into_iter()
+            .filter(|field| self.covers_field(field))
+            .map(|field| Cover {
+                area: [
+                    field.x,
+                    field.y,
+                    field.x + field.width,
+                    field.y + field.height,
+                ],
+                hides: Hides::All,
+            })
+            .collect();
+        self.covers.extend(covered);
+    }
+
     /// Whether a mark covers a word OCR read from the rendered page, `word`
     /// its box in the page's user space: one box of a mark that hides black
     /// ink (the colour of the scan's print is not known) holds at least
@@ -783,6 +806,41 @@ mod tests {
         assert!(!mark.covers_ocr_word([130.0, 105.0, 130.0, 105.0]));
         assert!(mark.covers_ocr_word([f32::NAN, 0.0, 1.0, 1.0]));
         assert!(!PageCovers::default().covers_ocr_word([f32::NAN, 0.0, 1.0, 1.0]));
+    }
+
+    /// The visibility fixture's first field, its widget at [72, 716, 232,
+    /// 734], with its redaction cut to the widget's right 57.5%: native
+    /// extraction leaves the whole value out though the mark misses the
+    /// value's ink at the left, so OCR's reading of it leaves too.
+    #[test]
+    #[cfg(all(feature = "ocr", not(target_arch = "wasm32")))]
+    fn ocr_words_in_a_covered_field_s_widget_are_covered() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/visibility/cover_form_field.pdf"
+        );
+        let mut doc = Document::load(path).unwrap();
+        let page = *doc.get_pages().get(&1).unwrap();
+        let redact = doc
+            .objects
+            .iter()
+            .find(|(_, object)| {
+                object.as_dict().is_ok_and(|d| {
+                    d.get(b"Subtype")
+                        .is_ok_and(|s| matches!(s.as_name(), Ok(b"Redact")))
+                })
+            })
+            .map(|(&id, _)| id)
+            .unwrap();
+        doc.get_object_mut(redact)
+            .and_then(Object::as_dict_mut)
+            .unwrap()
+            .set("Rect", nums(&[140.0, 715.0, 233.0, 735.0]));
+        let ink = [74.0, 718.0, 135.0, 730.0];
+        let covers = crate::extractor::annotation_covers_by_page(&doc, [(1, page)]);
+        assert!(covers[&1].covers_ocr_word(ink));
+        // The second field's value, under no mark, is not.
+        assert!(!covers[&1].covers_ocr_word([74.0, 688.0, 135.0, 700.0]));
     }
 
     fn split(covers: &PageCovers, items: Vec<TextItem>) -> (Vec<TextItem>, Vec<bool>) {
