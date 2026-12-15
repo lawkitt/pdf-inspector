@@ -244,9 +244,10 @@ pub struct PageRepeatedLines {
 /// its flags, an opaque filled `/Square` whatever its colour, and a
 /// `/Highlight` too dark to read the text through. A word is covered when
 /// one of the mark's boxes holds at least half of it; a run partly covered
-/// loses only the covered words. With the `ocr` feature, words OCR reads or
-/// PDFium recovers under such a mark leave the same way and are counted
-/// here too.
+/// loses only the covered words. With the `ocr` feature, OCR does not read
+/// what lies under such a mark (the render is painted over there first),
+/// words OCR reads or PDFium recovers under one leave the same way, and
+/// both are counted here too.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PageHiddenText {
     /// 1-indexed page number.

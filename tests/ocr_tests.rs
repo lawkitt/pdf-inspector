@@ -426,7 +426,8 @@ fn recognized_words(result: &pdf_inspector::vision::OcrPdfResult) -> Vec<String>
 /// #1563: a dark highlight, which the OCR render leaves out, and an
 /// unapplied redaction, which draws nothing, cover their words: OCR's
 /// reading of them leaves the Markdown and is counted as hidden, as native
-/// extraction counts it, and the words beside them stay.
+/// extraction counts it, and the words beside them stay; so do the digits
+/// a mark covers at the end of a token (#1850).
 #[cfg(all(feature = "ocr", feature = "render-pdfium"))]
 #[test]
 fn ocr_leaves_out_words_under_a_covering_annotation() {
@@ -461,6 +462,15 @@ fn ocr_leaves_out_words_under_a_covering_annotation() {
             "cover_cropbox_rotate",
             &["cropword"][..],
             &["cropwordseen"][..],
+            2,
+        ),
+        // lawkitt/mdoc#1850: OCR reads `Account:1234` as one word, of which
+        // the redaction on `1234` holds under half; the render is painted
+        // over under the mark, so the digits are never read.
+        (
+            "cover_joined_token",
+            &["1234", "5678"][..],
+            &["Account", "Routing", "joinedtaila", "joinedtailb"][..],
             2,
         ),
     ] {

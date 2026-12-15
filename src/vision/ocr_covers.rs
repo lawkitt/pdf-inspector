@@ -6,15 +6,204 @@
 //! page routed to OCR is read from its rendering instead, and the rendering
 //! does not always hide them: highlights are left out of OCR renders with
 //! the other comment markup (`comment_annotations`), and a `/Redact` without
-//! an appearance stream draws nothing. [`drop_covered_words`] holds every
-//! recognized span to the same rule, word by word, before the spans reach
-//! fusion, the repeat evidence or the retained recognition.
+//! an appearance stream draws nothing. [`mask_covered`] paints each mark's
+//! area over in the bitmap before the engine sees it, so nothing under a
+//! mark is read, even a word the recognizer joins to an uncovered one in a
+//! single token (`Account:1234`, the mark on `1234`; lawkitt/mdoc#1850).
+//! [`drop_covered_words`] then holds every recognized span to the word rule
+//! as well, word by word, before the spans reach fusion, the repeat
+//! evidence or the retained recognition: a glyph that reaches past a mark's
+//! edge is read from what is left of it, and a word half under a mark
+//! leaves whole, as native extraction leaves it.
 
 use crate::extractor::PageCovers;
 use crate::text_utils::is_rtl_text;
 use crate::TextItem;
 
 use super::{ImagePoint, ImageQuad, OcrSpan, RenderPixelFormat, RenderedPage};
+
+/// A box a mark painted over counts as print under it when at least this
+/// share of its pixels stands this far from the paper.
+const PRINT_SHARE: f32 = 0.01;
+
+/// How far, in luminance levels (0 to 255), a pixel stands from the paper
+/// to count as print under a mark.
+const PRINT_STEP: u32 = 64;
+
+/// The most pixels of one box [`paper_of`] reads.
+const MAX_PAPER_SAMPLES: usize = 65_536;
+
+/// Marks whose boxes together would paint more than this many times the
+/// bitmap's pixels paint it over whole instead, once.
+const MAX_MASK_COVERAGE: usize = 4;
+
+/// Paints over in `rendered`, before it is recognized, the box of every
+/// mark of `covers` that hides what lies under it
+/// ([`PageCovers::hiding_boxes`]; a highlight by the ink the render shows
+/// under its box, [`ink_of`], as the render leaves highlights out), and
+/// returns how many stretches of print it painted over: boxes with print
+/// under them that overlap or touch count once. Each box is painted in the
+/// colour of the paper under it, its pixels' median, so the engine finds
+/// blank paper where the mark lies; a box is mapped to the bitmap through
+/// the render's transform and grown to whole pixels, so a glyph only part
+/// under a mark keeps only its uncovered part. Every box is measured before
+/// any is painted. Boxes that would together paint the bitmap over more
+/// than [`MAX_MASK_COVERAGE`] times paint it over whole, once, as a page
+/// with more marks than are read is covered whole.
+pub(crate) fn mask_covered(rendered: &mut RenderedPage, covers: &PageCovers) -> u32 {
+    let mut boxes: Vec<[usize; 4]> = covers
+        .hiding_boxes(|area| {
+            pixel_box(area, rendered).map_or([0, 0, 0], |b| ink_of(rendered, &quad_of(b)))
+        })
+        .into_iter()
+        .filter_map(|area| pixel_box(area, rendered))
+        .collect();
+    let (width, height) = (rendered.width() as usize, rendered.height() as usize);
+    let painted = boxes.iter().fold(0usize, |sum, [x0, y0, x1, y1]| {
+        sum.saturating_add((x1 - x0).saturating_mul(y1 - y0))
+    });
+    if painted
+        > width
+            .saturating_mul(height)
+            .saturating_mul(MAX_MASK_COVERAGE)
+    {
+        boxes = vec![[0, 0, width, height]];
+    }
+    let measured: Vec<([u8; 3], bool)> = boxes.iter().map(|&b| paper_of(rendered, b)).collect();
+    for (&[x0, y0, x1, y1], &(paper, _)) in boxes.iter().zip(&measured) {
+        rendered.fill(x0, y0, x1, y1, paper);
+    }
+    let printed: Vec<[usize; 4]> = boxes
+        .iter()
+        .zip(&measured)
+        .filter(|(_, &(_, print))| print)
+        .map(|(&b, _)| b)
+        .collect();
+    stretches_of(&printed)
+}
+
+/// How many groups `boxes` fall into, boxes that overlap or touch joined.
+fn stretches_of(boxes: &[[usize; 4]]) -> u32 {
+    let mut group: Vec<usize> = (0..boxes.len()).collect();
+    fn root(group: &mut [usize], mut i: usize) -> usize {
+        while group[i] != i {
+            group[i] = group[group[i]];
+            i = group[i];
+        }
+        i
+    }
+    for i in 0..boxes.len() {
+        for j in i + 1..boxes.len() {
+            let ([a0, b0, a1, b1], [c0, d0, c1, d1]) = (boxes[i], boxes[j]);
+            if a0 <= c1 && c0 <= a1 && b0 <= d1 && d0 <= b1 {
+                let (ri, rj) = (root(&mut group, i), root(&mut group, j));
+                group[ri] = rj;
+            }
+        }
+    }
+    let roots = (0..boxes.len())
+        .filter(|&i| root(&mut group, i) == i)
+        .count();
+    u32::try_from(roots).unwrap_or(u32::MAX)
+}
+
+/// The pixels `[x0, y0, x1, y1]` (`x1`, `y1` past the last) of `rendered`
+/// the page-space box `area` falls on, grown to whole pixels and clipped to
+/// the bitmap; `None` when none are.
+fn pixel_box(area: [f32; 4], rendered: &RenderedPage) -> Option<[usize; 4]> {
+    let transform = rendered.transform();
+    let [x0, y0, x1, y1] = area.map(f64::from);
+    let (mut left, mut top, mut right, mut bottom) = (
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+    );
+    for (x, y) in [(x0, y0), (x1, y0), (x0, y1), (x1, y1)] {
+        let (px, py) = transform.page_to_pixel(x, y);
+        left = left.min(px);
+        top = top.min(py);
+        right = right.max(px);
+        bottom = bottom.max(py);
+    }
+    let clamp = |v: f64, end: u32| {
+        if v.is_nan() {
+            0
+        } else {
+            v.clamp(0.0, f64::from(end)) as usize
+        }
+    };
+    let (left, right) = (
+        clamp(left.floor(), rendered.width()),
+        clamp(right.ceil(), rendered.width()),
+    );
+    let (top, bottom) = (
+        clamp(top.floor(), rendered.height()),
+        clamp(bottom.ceil(), rendered.height()),
+    );
+    (left < right && top < bottom).then_some([left, top, right, bottom])
+}
+
+/// The pixel box `b` as a quad, top left first, clockwise.
+fn quad_of([x0, y0, x1, y1]: [usize; 4]) -> ImageQuad {
+    let (x0, y0, x1, y1) = (x0 as f32, y0 as f32, x1 as f32, y1 as f32);
+    ImageQuad::new([
+        ImagePoint::new(x0, y0),
+        ImagePoint::new(x1, y0),
+        ImagePoint::new(x1, y1),
+        ImagePoint::new(x0, y1),
+    ])
+}
+
+/// The paper's colour in the pixel box `b` of `rendered`, the median of
+/// its sampled pixels by brightness, and whether there is print on it: at
+/// least [`PRINT_SHARE`] of the samples [`PRINT_STEP`] or more from the
+/// paper. At most [`MAX_PAPER_SAMPLES`] pixels are read, on a grid whose
+/// rows each start one pixel further across, so a box sampled sparsely
+/// does not step over print set at the grid's spacing. White without print
+/// when the render has no pixels there.
+fn paper_of(rendered: &RenderedPage, [x0, y0, x1, y1]: [usize; 4]) -> ([u8; 3], bool) {
+    let step = (((x1 - x0) * (y1 - y0)) as f64 / MAX_PAPER_SAMPLES as f64)
+        .sqrt()
+        .ceil()
+        .max(1.0) as usize;
+    let format = rendered.format();
+    let size = format.bytes_per_pixel();
+    let pixels = rendered.pixels();
+    let mut samples = Vec::new();
+    for (row, y) in (y0..y1).step_by(step).enumerate() {
+        for x in (x0 + row % step..x1).step_by(step) {
+            let at = y * rendered.stride() + x * size;
+            let Some(pixel) = pixels.get(at..at + size) else {
+                continue;
+            };
+            samples.push(match format {
+                RenderPixelFormat::Gray8 => [pixel[0]; 3],
+                RenderPixelFormat::Rgb8 | RenderPixelFormat::Rgba8 => {
+                    [pixel[0], pixel[1], pixel[2]]
+                }
+            });
+        }
+    }
+    if samples.is_empty() {
+        return ([255; 3], false);
+    }
+    let brightness =
+        |c: [u8; 3]| (299 * u32::from(c[0]) + 587 * u32::from(c[1]) + 114 * u32::from(c[2])) / 1000;
+    let middle = samples.len() / 2;
+    let paper = *samples
+        .select_nth_unstable_by_key(middle, |&c| brightness(c))
+        .1;
+    let level = brightness(paper);
+    let print = samples
+        .iter()
+        .filter(|&&c| brightness(c).abs_diff(level) >= PRINT_STEP)
+        .count();
+    (
+        paper,
+        print > 0 && print as f32 >= PRINT_SHARE * samples.len() as f32,
+    )
+}
 
 /// Removes from `spans` the words `covers` hides, splitting a span around
 /// them, and returns how many stretches it removed: covered words with no
@@ -811,5 +1000,55 @@ mod tests {
                 ImagePoint::new(25.0, 10.0),
             ]
         );
+    }
+
+    /// The pixel at `x`, `y` of `rendered`.
+    fn pixel(rendered: &RenderedPage, x: usize, y: usize) -> [u8; 3] {
+        let at = y * rendered.stride() + x * 3;
+        rendered.pixels()[at..at + 3].try_into().unwrap()
+    }
+
+    #[test]
+    fn masking_paints_a_mark_s_box_as_paper_and_counts_the_print_under_it() {
+        let mut page = rendered();
+        let covers = PageCovers::for_test(&[(area(40.0, 80.0, 10.0), None)]);
+        assert_eq!(mask_covered(&mut page, &covers), 1);
+        // Column 41 was print; under the mark it is paper now, and print
+        // beside and below the mark stays.
+        assert_eq!(pixel(&page, 41, 15), [255; 3]);
+        assert_eq!(pixel(&page, 33, 15), [0; 3]);
+        assert_eq!(pixel(&page, 41, 25), [0; 3]);
+        // Nothing is left to read there: masking again counts nothing.
+        assert_eq!(mask_covered(&mut page, &covers), 0);
+    }
+
+    #[test]
+    fn marks_that_touch_mask_one_stretch() {
+        let mut page = rendered();
+        let covers = PageCovers::for_test(&[
+            (area(40.0, 80.0, 10.0), None),
+            (area(80.0, 120.0, 10.0), None),
+            (area(200.0, 240.0, 10.0), None),
+        ]);
+        assert_eq!(mask_covered(&mut page, &covers), 2);
+    }
+
+    #[test]
+    fn a_highlight_masks_only_ink_of_low_contrast() {
+        let mut page = rendered();
+        let covers = PageCovers::for_test(&[(area(40.0, 80.0, 10.0), Some([255, 255, 0]))]);
+        assert_eq!(mask_covered(&mut page, &covers), 0);
+        assert_eq!(pixel(&page, 41, 15), [0; 3]);
+        let covers = PageCovers::for_test(&[(area(40.0, 80.0, 10.0), Some([0, 0, 80]))]);
+        assert_eq!(mask_covered(&mut page, &covers), 1);
+        assert_eq!(pixel(&page, 41, 15), [255; 3]);
+    }
+
+    #[test]
+    fn a_mark_past_the_page_masks_what_is_on_it() {
+        let mut page = rendered();
+        let covers = PageCovers::for_test(&[([-1.0e30, -1.0e30, 1.0e30, 1.0e30], None)]);
+        assert_eq!(mask_covered(&mut page, &covers), 1);
+        assert!(page.pixels().iter().all(|&v| v == 255));
     }
 }

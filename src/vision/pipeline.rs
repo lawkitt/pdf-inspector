@@ -23,14 +23,14 @@ use super::fusion::{
 };
 use super::image_analysis::region_has_document_like_ink;
 use super::oar::onnx_runtime_library_path;
-use super::ocr_covers::{drop_covered_items, drop_covered_words};
+use super::ocr_covers::{drop_covered_items, drop_covered_words, mask_covered};
 use super::pdfium::{PdfiumTextPage, RedactionsHidden};
 use super::{
     route_ocr_pages, run_ocr_pages, FusedPageMarkdown, FusedPages, HttpModelDownloadError,
     HttpModelDownloader, ModelAcquireError, ModelManifest, ModelStore, ModelStoreError,
     OarOcrEngine, OarOcrError, OcrEngine, OcrFusionError, OcrFusionOptions, OcrMode, OcrOptions,
     OcrPage, OcrRepeatEvidence, OcrRoutingError, OcrRun, OcrRunError, PageRenderer, PdfiumRenderer,
-    RenderError, RenderOptions, PP_OCR_V6_SMALL,
+    RenderError, RenderOptions, RenderedPage, PP_OCR_V6_SMALL,
 };
 
 /// Bounds live rendered-page memory while preserving small OCR batches.
@@ -644,6 +644,57 @@ fn with_covered_ocr_words(
 
 /// Records `removed` covered stretches for `page`, keeping the larger
 /// count when PDFium's text layer and OCR both left words out.
+/// A renderer whose pages come back with the boxes of the covering marks
+/// on them painted over ([`mask_covered`]), so OCR never reads what lies
+/// under a mark; it keeps, page by page, how many stretches of print it
+/// painted over, for the page's hidden text count.
+struct CoversMasked<'a, R> {
+    renderer: &'a R,
+    covers: &'a BTreeMap<u32, PageCovers>,
+    masked: Mutex<BTreeMap<u32, u32>>,
+}
+
+impl<R> CoversMasked<'_, R> {
+    /// The stretches of print painted over on `page`, taken out of the
+    /// tally.
+    fn masked_on(&self, page: u32) -> u32 {
+        self.masked
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&page)
+            .unwrap_or(0)
+    }
+}
+
+impl<R: PageRenderer> PageRenderer for CoversMasked<'_, R> {
+    type Error = R::Error;
+
+    fn render_pages(
+        &self,
+        pdf_bytes: &[u8],
+        pages: &[u32],
+        password: Option<&str>,
+        options: &RenderOptions,
+    ) -> Result<Vec<RenderedPage>, Self::Error> {
+        let mut rendered = self
+            .renderer
+            .render_pages(pdf_bytes, pages, password, options)?;
+        for page in &mut rendered {
+            let Some(covers) = self.covers.get(&page.page()) else {
+                continue;
+            };
+            let painted = mask_covered(page, covers);
+            if painted > 0 {
+                self.masked
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert(page.page(), painted);
+            }
+        }
+        Ok(rendered)
+    }
+}
+
 fn count_covered(covered: &mut BTreeMap<u32, u32>, page: u32, removed: u32) {
     if removed > 0 {
         let entry = covered.entry(page).or_default();
@@ -743,9 +794,14 @@ where
     let mut pages = Vec::with_capacity(routed_pages.len());
     let mut render_time_ms = 0u64;
     let mut ocr_time_ms = 0u64;
+    let renderer = CoversMasked {
+        renderer,
+        covers,
+        masked: Mutex::new(BTreeMap::new()),
+    };
     for chunk in routed_pages.chunks(ocr_page_chunk_size(engine.preferred_page_concurrency())) {
         let run = run_ocr_pages(
-            renderer,
+            &renderer,
             engine,
             pdf_bytes,
             chunk,
@@ -758,15 +814,19 @@ where
         pages.extend(run.pages.into_iter().map(|mut page| {
             // Words a covering annotation hides leave the spans before
             // fusion, the repeat evidence and the retained recognition
-            // see them, as they leave native extraction. The bitmap is
-            // still held, for the ink a highlight is judged against.
-            if let Some(covers) = covers.get(&page.ocr.page_number) {
-                let removed = drop_covered_words(&mut page.ocr.spans, covers, &page.rendered);
-                if removed > 0 {
-                    count_covered(covered_stretches, page.ocr.page_number, removed);
-                    page.ocr.mean_confidence = mean_confidence(&page.ocr.spans);
-                }
+            // see them, as they leave native extraction: the render was
+            // painted over under the marks before recognition, and what
+            // was read is held to the word rule too. The bitmap is still
+            // held, for the ink a highlight is judged against.
+            let number = page.ocr.page_number;
+            let masked = renderer.masked_on(number);
+            let removed = covers.get(&number).map_or(0, |covers| {
+                drop_covered_words(&mut page.ocr.spans, covers, &page.rendered)
+            });
+            if removed > 0 {
+                page.ocr.mean_confidence = mean_confidence(&page.ocr.spans);
             }
+            count_covered(covered_stretches, number, masked.saturating_add(removed));
             page.rendered.release_pixels();
             page
         }));
