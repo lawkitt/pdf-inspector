@@ -14,7 +14,8 @@
 //! paragraph of ordinary text keeps the page a text page.
 //!
 //! Regenerate with `cargo run --example annotation_cover_fixtures`. The
-//! output is deterministic (no timestamps, no compression, no document ID).
+//! output is deterministic (no timestamps, no document ID; only the drawn
+//! scan image is compressed, by Flate at a fixed level).
 
 use std::path::Path;
 
@@ -601,6 +602,36 @@ fn cover_partial_line() -> Fixture {
         dictionary! {},
     ));
     page.hidden_case("partleadc", "partwordmost", "parttailc");
+    // A mirrored run (`-1 0 0 1 Tm`) paints its first word at the right
+    // end: the redaction there takes that word, not its neighbour.
+    let y = page.next_y();
+    let (gone, kept) = ("mirrorgone", "mirrorkept");
+    let right = LEFT + text_width(gone) + GAP + text_width(kept);
+    page.content.push_str(&format!(
+        "BT /F1 {SIZE} Tf -1 0 0 1 {right} {y} Tm ({gone} {kept}) Tj ET\n"
+    ));
+    let b = [right - text_width(gone), y - 0.25 * SIZE, right, y + SIZE];
+    page.annots
+        .push(annot("Redact", grow(b, 1.0), dictionary! {}));
+    page.expect_in(&[kept]);
+    page.expected_out.push(gone.into());
+    page.hidden += 1;
+    // A `TJ` that moves the pen back past the start of the word it painted:
+    // the run's measured width is below zero, its glyphs still under the
+    // redaction.
+    let y = page.next_y();
+    let (lead, word, tail) = ("penbacklead", "penbackword", "penbacktail");
+    let x_word = LEFT + text_width(lead) + GAP;
+    page.run(LEFT, y, lead, BLACK_TEXT);
+    let back = (text_width(word) + 2.0 * GAP) * 1000.0 / SIZE;
+    page.content.push_str(&format!(
+        "BT /F1 {SIZE} Tf {x_word} {y} Td [({word}) {back}] TJ ET\n"
+    ));
+    page.run(x_word + text_width(word) + GAP, y, tail, BLACK_TEXT);
+    let b = [x_word, y - 0.25 * SIZE, x_word + text_width(word), y + SIZE];
+    page.annots
+        .push(annot("Redact", grow(b, 1.0), dictionary! {}));
+    page.hidden_case(lead, word, tail);
     Fixture {
         file: "cover_partial_line.pdf",
         cases: "6",
@@ -609,16 +640,158 @@ fn cover_partial_line() -> Fixture {
     }
 }
 
-/// Case 7: an invisible OCR text layer over a page-sized scan image: the
-/// layer is left out and counted as invisible, and the page goes to OCR.
-fn invisible_ocr_layer(doc: &mut Document) -> Fixture {
+/// Dots per inch of the drawn scan.
+const SCAN_DPI: f32 = 200.0;
+
+/// Size of the drawn scan's words and of the text layer over them.
+const SCAN_SIZE: f32 = 20.0;
+
+/// A 9-row bitmap glyph (rows 0-6 above the baseline, 7-8 below), for the
+/// letters the scan's words use.
+fn scan_glyph(c: char) -> [&'static str; 9] {
+    match c {
+        'a' => [
+            "....", "....", ".##.", "...#", ".###", "#..#", ".###", "....", "....",
+        ],
+        'c' => [
+            "....", "....", ".###", "#...", "#...", "#...", ".###", "....", "....",
+        ],
+        'e' => [
+            "....", "....", ".##.", "#..#", "####", "#...", ".###", "....", "....",
+        ],
+        'f' => [
+            ".##", "#..", "###", "#..", "#..", "#..", "#..", "...", "...",
+        ],
+        'g' => [
+            "....", "....", ".###", "#..#", "#..#", "#..#", ".###", "...#", "###.",
+        ],
+        'h' => [
+            "#...", "#...", "###.", "#..#", "#..#", "#..#", "#..#", "....", "....",
+        ],
+        'i' => ["#", ".", "#", "#", "#", "#", "#", ".", "."],
+        'l' => ["#", "#", "#", "#", "#", "#", "#", ".", "."],
+        'n' => [
+            "....", "....", "###.", "#..#", "#..#", "#..#", "#..#", "....", "....",
+        ],
+        'o' => [
+            "....", "....", ".##.", "#..#", "#..#", "#..#", ".##.", "....", "....",
+        ],
+        'r' => [
+            "....", "....", "#.##", "##..", "#...", "#...", "#...", "....", "....",
+        ],
+        's' => [
+            "....", "....", ".###", "#...", ".##.", "...#", "###.", "....", "....",
+        ],
+        't' => [
+            ".#.", ".#.", "###", ".#.", ".#.", ".#.", "..#", "...", "...",
+        ],
+        'u' => [
+            "....", "....", "#..#", "#..#", "#..#", "#..#", ".###", "....", "....",
+        ],
+        'v' => [
+            ".....", ".....", "#...#", "#...#", ".#.#.", ".#.#.", "..#..", ".....", ".....",
+        ],
+        'w' => [
+            ".....", ".....", "#...#", "#...#", "#.#.#", "#.#.#", ".#.#.", ".....", ".....",
+        ],
+        'x' => [
+            "....", "....", "#..#", "#..#", ".##.", "#..#", "#..#", "....", "....",
+        ],
+        'y' => [
+            "....", "....", "#..#", "#..#", "#..#", "#..#", ".###", "...#", "###.",
+        ],
+        _ => panic!("no scan glyph for {c:?}"),
+    }
+}
+
+/// A page-sized gray scan, white, with `lines` (text, baseline in points)
+/// drawn black from `LEFT`, each letter centred in the advance Helvetica
+/// gives it at `SCAN_SIZE`, so the scan's words lie where a text layer set
+/// in Helvetica puts them.
+fn scan_image(doc: &mut Document, lines: &[(&str, f32)]) -> ObjectId {
+    let px = |pt: f32| pt * SCAN_DPI / 72.0;
+    let (width, height) = (px(PAGE_WIDTH) as usize, px(PAGE_HEIGHT) as usize);
+    let mut gray = vec![0xFFu8; width * height];
+    // One bitmap cell: 4 pixels across, 5 down.
+    let (cell_w, cell_h) = (4usize, 5usize);
+    for &(text, baseline) in lines {
+        let top = height - px(baseline) as usize - 7 * cell_h;
+        let mut pen = LEFT;
+        for c in text.chars() {
+            let advance = f32::from(helvetica_width(c)) * SCAN_SIZE / 1000.0;
+            let rows = scan_glyph(c);
+            let glyph_w = rows[0].len() * cell_w;
+            let left = (px(pen + advance / 2.0) as usize).saturating_sub(glyph_w / 2);
+            for (r, row) in rows.iter().enumerate() {
+                for (k, bit) in row.chars().enumerate() {
+                    if bit != '#' {
+                        continue;
+                    }
+                    for dy in 0..cell_h {
+                        let y = top + r * cell_h + dy;
+                        let x0 = left + k * cell_w;
+                        gray[y * width + x0..y * width + x0 + cell_w].fill(0);
+                    }
+                }
+            }
+            pen += advance;
+        }
+    }
+    let mut stream = Stream::new(
+        dictionary! {
+            "Type" => "XObject",
+            "Subtype" => "Image",
+            "Width" => width as i64,
+            "Height" => height as i64,
+            "ColorSpace" => "DeviceGray",
+            "BitsPerComponent" => 8,
+        },
+        gray,
+    );
+    stream
+        .compress()
+        .unwrap_or_else(|e| panic!("compressing the scan: {e}"));
+    doc.add_object(Object::Stream(stream))
+}
+
+/// An invisible text layer of `words` over a page-sized scan: the scan
+/// draws the same words beneath them when `drawn`, nothing when not.
+fn ocr_layer_page(doc: &mut Document, words: &[&str], drawn: bool) -> Page {
     let mut page = Page::new();
     page.filler = false;
-    page.xobjects
-        .set("Scan", Object::Reference(gray_image(doc, 0xF0)));
+    let step = 2.0 * SCAN_SIZE;
+    let lines: Vec<(&str, f32)> = words
+        .iter()
+        .enumerate()
+        .map(|(i, w)| (*w, TOP - i as f32 * step))
+        .collect();
+    let scan = if drawn {
+        scan_image(doc, &lines)
+    } else {
+        gray_image(doc, 0xF0)
+    };
+    page.xobjects.set("Scan", Object::Reference(scan));
     page.content.push_str(&format!(
         "q {PAGE_WIDTH} 0 0 {PAGE_HEIGHT} 0 0 cm /Scan Do Q\n"
     ));
+    page.content.push_str(&format!(
+        "BT /F1 {SCAN_SIZE} Tf 3 Tr {LEFT} {TOP} Td {step} TL\n"
+    ));
+    for word in words {
+        page.content.push_str(&format!("({word}) Tj T*\n"));
+    }
+    page.content.push_str("ET\n");
+    page.expected_out
+        .extend(words.iter().map(|w| w.to_string()));
+    page.invisible = 1;
+    page.needs_ocr = true;
+    page
+}
+
+/// Case 7: an invisible OCR text layer over a page-sized scan that draws
+/// the same words: the layer is left out and counted as invisible, and the
+/// page goes to OCR, which reads the words from the scan.
+fn invisible_ocr_layer(doc: &mut Document) -> Fixture {
     let words = [
         "ocrlayerone",
         "ocrlayertwo",
@@ -631,20 +804,62 @@ fn invisible_ocr_layer(doc: &mut Document) -> Fixture {
         "ocrlayernine",
         "ocrlayerten",
     ];
-    page.content
-        .push_str(&format!("BT /F1 {SIZE} Tf 3 Tr {LEFT} {TOP} Td 14 TL\n"));
-    for word in words {
-        page.content.push_str(&format!("({word}) Tj T*\n"));
-    }
-    page.content.push_str("ET\n");
-    page.expected_out
-        .extend(words.iter().map(|w| w.to_string()));
-    page.invisible = 1;
-    page.needs_ocr = true;
     Fixture {
         file: "invisible_ocr_layer.pdf",
         cases: "7",
-        title: "An invisible text layer over a scan image",
+        title: "An invisible text layer over a scan of the same words",
+        pages: vec![ocr_layer_page(doc, &words, true)],
+    }
+}
+
+/// Case 7, unmatched: an invisible text layer over a scan that draws
+/// nothing (a flat gray page): left out, counted, and sent to OCR the same
+/// way; OCR finds none of its words.
+fn invisible_ocr_unmatched(doc: &mut Document) -> Fixture {
+    let words = ["unmatchedone", "unmatchedtwo", "unmatchedthree"];
+    Fixture {
+        file: "invisible_ocr_unmatched.pdf",
+        cases: "7",
+        title: "An invisible text layer over a scan without its words",
+        pages: vec![ocr_layer_page(doc, &words, false)],
+    }
+}
+
+/// Case 1, form fields: a text field's value under an unapplied redaction
+/// is covered like text; a field beside it stays.
+fn cover_form_field() -> Fixture {
+    let mut page = Page::new();
+    let widget = |value: &str, name: &str, rect: Box4| {
+        annot(
+            "Widget",
+            rect,
+            dictionary! {
+                "FT" => "Tx",
+                "T" => literal(name),
+                "V" => literal(value),
+                "F" => 4,
+            },
+        )
+    };
+    let y = page.next_y();
+    let covered = [LEFT, y - 4.0, LEFT + 160.0, y + 14.0];
+    page.annots
+        .push(widget("formvaluegone", "fieldone", covered));
+    page.annots
+        .push(annot("Redact", grow(covered, 1.0), dictionary! {}));
+    let y = page.next_y();
+    page.annots.push(widget(
+        "formvaluekept",
+        "fieldtwo",
+        [LEFT, y - 4.0, LEFT + 160.0, y + 14.0],
+    ));
+    page.expect_in(&["formvaluekept"]);
+    page.expected_out.push("formvaluegone".into());
+    page.hidden += 1;
+    Fixture {
+        file: "cover_form_field.pdf",
+        cases: "1",
+        title: "A form field value under a redaction",
         pages: vec![page],
     }
 }
@@ -856,6 +1071,7 @@ fn write(build: impl FnOnce(&mut Document, &Object) -> Fixture, dir: &Path) -> V
     let fixture = build(&mut doc, &font);
     let pages_id = doc.new_object_id();
     let mut kids = Vec::new();
+    let mut widgets = Vec::new();
     let mut expected_pages = Vec::new();
     for (index, page) in fixture.pages.iter().enumerate() {
         let mut content = page.content.clone();
@@ -868,7 +1084,13 @@ fn write(build: impl FnOnce(&mut Document, &Object) -> Fixture, dir: &Path) -> V
         let annots: Vec<Object> = page
             .annots
             .iter()
-            .map(|a| Object::Reference(doc.add_object(a.clone())))
+            .map(|a| {
+                let id = doc.add_object(a.clone());
+                if a.get(b"Subtype").ok().and_then(|s| s.as_name().ok()) == Some(b"Widget") {
+                    widgets.push(Object::Reference(id));
+                }
+                Object::Reference(id)
+            })
             .collect();
         let mut dict = dictionary! {
             "Type" => "Page",
@@ -915,10 +1137,17 @@ fn write(build: impl FnOnce(&mut Document, &Object) -> Fixture, dir: &Path) -> V
             "Count" => Object::Integer(count),
         }),
     );
-    let catalog = doc.add_object(dictionary! {
+    let mut catalog = dictionary! {
         "Type" => "Catalog",
         "Pages" => Object::Reference(pages_id),
-    });
+    };
+    if !widgets.is_empty() {
+        catalog.set(
+            "AcroForm",
+            dictionary! { "Fields" => Object::Array(widgets) },
+        );
+    }
+    let catalog = doc.add_object(catalog);
     let info = doc.add_object(dictionary! {
         "Title" => literal(fixture.title),
         "Subject" => literal("Synthetic test fixture."),
@@ -949,6 +1178,7 @@ fn main() {
         write(|_, _| cover_duplicate(), &dir),
         write(|_, _| cover_partial_line(), &dir),
         write(|doc, _| invisible_ocr_layer(doc), &dir),
+        write(|doc, _| invisible_ocr_unmatched(doc), &dir),
         write(|_, _| invisible_blank_page(), &dir),
         write(|doc, _| image_only(doc), &dir),
         write(|_, _| cover_rotated_page(), &dir),
@@ -956,6 +1186,7 @@ fn main() {
         write(cover_redact_overlay, &dir),
         write(|_, _| malformed_annots(), &dir),
         write(|_, _| render_mode_fill_stroke(), &dir),
+        write(|_, _| cover_form_field(), &dir),
     ];
     let expected = json!({
         "generator": "examples/annotation_cover_fixtures.rs",

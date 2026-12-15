@@ -46,7 +46,16 @@
 //! least [`WORD_FRACTION`] of the word box's area (PdfCraft's rule): a mark
 //! grazing a word leaves it, a box over one number in a long line takes the
 //! number. Only runs within half a degree of upright are judged; text set at
-//! another angle stays.
+//! another angle stays. A run that reads towards -x (a mirrored text matrix,
+//! a negative `Tf` size or `Tz`) paints its first character at the right end
+//! of its box, and its words are placed from there.
+//!
+//! A run narrower than [`MIN_EM_PER_CHAR`] of its height per character
+//! cannot place its words: a `TJ` that moves the pen back over what it
+//! painted, a font whose widths are zero. Its width is where the pen ended,
+//! not what it painted. Such a run is judged whole, over a box reaching
+//! [`UNMEASURED_REACH`] of its height per character to either side of it,
+//! and is covered when any covering box touches that box.
 //!
 //! A run whose words are all covered is left out whole. A run with covered
 //! and uncovered words is split at the boundaries between them into
@@ -58,6 +67,17 @@
 //! A malformed `/Annots` (not an array, a broken reference, an entry that is
 //! not a dictionary) keeps the text: what it would cover cannot be known,
 //! and the page's other annotations still apply. It is logged once a page.
+//!
+//! Reading is bounded, and a bound never lets a covered word through. A mark
+//! with more `/QuadPoints` boxes than are read covers its whole `/Rect`. A
+//! page with more covering boxes than are held, or with a covering mark
+//! among the `/Annots` entries past those read, is covered whole: all its
+//! text is left out as hidden text, and a warning is logged.
+//!
+//! A form field's value is covered when one box of a mark that hides its
+//! colour (black, as fields carry none) holds [`WORD_FRACTION`] of its
+//! widget's `/Rect`. It is left out and counted as hidden text, as a field
+//! in optional content the default configuration turns off is.
 //!
 //! # What a mark's own text is
 //!
@@ -77,13 +97,13 @@
 //! a redaction. A page whose text is only such a layer over a picture, or
 //! nothing at all, goes to OCR. The native text PDFium recovers for a page
 //! sent to OCR as garbled or vector text is not used on a page that left
-//! hidden text out, so covered words cannot come back that way. OCR of the
-//! rendered page is not filtered by these marks yet: a page sent to OCR
-//! reads what the render shows.
+//! hidden text out. Neither that recovered text nor OCR of the rendered page
+//! is filtered by these marks yet: a render-mode-3 word under a redaction on
+//! a page with no other hidden text can come back through either.
 
 use lopdf::{Dictionary, Document, Object, ObjectId};
 
-use super::annotations::{name, number, quads, rect};
+use super::annotations::{name, number, quads, rect, MAX_ANNOTATION_QUADS};
 use super::clip_boundaries::ClipRect;
 use super::fonts::resolve_array;
 use super::hidden_paint::ShownRun;
@@ -102,8 +122,22 @@ pub(crate) const COVER_CONTRAST: f32 = 3.0;
 /// The most `/Annots` entries read on one page.
 const MAX_ANNOTS_PER_PAGE: usize = 10_000;
 
-/// The most covering boxes one page holds; marks past them are not read.
+/// The most covering boxes one page holds; past them the page is covered
+/// whole.
 const MAX_COVER_BOXES: usize = 4_096;
+
+/// A run narrower than this share of its height per character has not
+/// measured what it painted (see the module docs). Helvetica's narrowest
+/// letters take 0.22 em.
+pub(crate) const MIN_EM_PER_CHAR: f32 = 0.2;
+
+/// How far, in its height per character, an unmeasured run's box reaches to
+/// either side of it. Helvetica's widest letters take 0.94 em; most well
+/// under this.
+pub(crate) const UNMEASURED_REACH: f32 = 0.6;
+
+/// A box that holds the whole page, whatever its boxes.
+const EVERYWHERE: [f32; 4] = [-1.0e30, -1.0e30, 1.0e30, 1.0e30];
 
 /// How far from upright, in degrees, a run may turn and still be judged.
 const UPRIGHT_SLACK: f32 = 0.5;
@@ -154,24 +188,17 @@ impl PageCovers {
         };
         let mut malformed = 0usize;
         for entry in annots.iter().take(MAX_ANNOTS_PER_PAGE) {
-            let dict = match entry {
-                Object::Reference(id) => match doc.get_dictionary(*id) {
-                    Ok(dict) => dict,
-                    Err(_) => {
-                        malformed += 1;
-                        continue;
-                    }
-                },
-                Object::Dictionary(dict) => dict,
-                _ => {
-                    malformed += 1;
-                    continue;
-                }
+            let Some(dict) = entry_dict(doc, entry) else {
+                malformed += 1;
+                continue;
             };
             covers.add(doc, dict, layers);
-            if covers.covers.len() >= MAX_COVER_BOXES {
-                covers.covers.truncate(MAX_COVER_BOXES);
-                break;
+            if covers.covers.len() > MAX_COVER_BOXES {
+                log::warn!(
+                    "page {page_num}: more than {MAX_COVER_BOXES} annotation cover boxes; \
+                     the page's text is left out as covered"
+                );
+                return PageCovers::whole_page();
             }
         }
         if malformed > 0 {
@@ -180,7 +207,41 @@ impl PageCovers {
                  any text they cover is kept"
             );
         }
+        let unread = annots.iter().skip(MAX_ANNOTS_PER_PAGE);
+        if unread
+            .filter_map(|entry| entry_dict(doc, entry))
+            .any(|dict| covering_subtype(doc, dict))
+        {
+            log::warn!(
+                "page {page_num}: a covering annotation past the first {MAX_ANNOTS_PER_PAGE} \
+                 /Annots entries; the page's text is left out as covered"
+            );
+            return PageCovers::whole_page();
+        }
         covers
+    }
+
+    /// Covers that hold the whole page.
+    fn whole_page() -> PageCovers {
+        PageCovers {
+            covers: vec![Cover {
+                area: EVERYWHERE,
+                hides: Hides::All,
+            }],
+        }
+    }
+
+    /// Whether a mark covers the form field value `item` (see the module
+    /// docs), its box the widget's `/Rect` in the page's user space.
+    pub(crate) fn covers_field(&self, item: &TextItem) -> bool {
+        let area = item.width * item.height;
+        if !(area > 0.0 && area.is_finite()) || !item.x.is_finite() || !item.y.is_finite() {
+            return false;
+        }
+        let field = [item.x, item.y, item.x + item.width, item.y + item.height];
+        self.covers.iter().any(|cover| {
+            hides_ink(cover.hides, item) && overlap(cover.area, field) >= WORD_FRACTION * area
+        })
     }
 
     /// Whether the page has no covering mark.
@@ -194,7 +255,7 @@ impl PageCovers {
         };
         match subtype {
             b"Redact" => {
-                let boxes = quads(doc, dict);
+                let boxes = all_quads(doc, dict);
                 if boxes.is_empty() {
                     self.push(rect(doc, dict), Hides::All);
                 } else {
@@ -219,7 +280,7 @@ impl PageCovers {
                 let Some(colour) = colour(doc, dict, b"C") else {
                     return;
                 };
-                let boxes = quads(doc, dict);
+                let boxes = all_quads(doc, dict);
                 if boxes.is_empty() {
                     self.push(rect(doc, dict), Hides::LowContrast(colour));
                 } else {
@@ -239,11 +300,17 @@ impl PageCovers {
     }
 
     /// Per word of `item` (see the module docs), whether a mark covers it;
-    /// `None` when the run is not judged.
-    fn covered_words(&self, item: &TextItem, one_word: bool) -> Option<Vec<Word>> {
+    /// `None` when the run is not judged. `reads_back` when the run reads
+    /// towards -x.
+    fn covered_words(
+        &self,
+        item: &TextItem,
+        one_word: bool,
+        reads_back: bool,
+    ) -> Option<Vec<Word>> {
         if !matches!(item.item_type, ItemType::Text)
             || item.text.trim().is_empty()
-            || !(item.width > 0.0 && item.height > 0.0)
+            || item.height <= 0.0
             || ![item.x, item.y, item.width, item.height]
                 .iter()
                 .all(|v| v.is_finite())
@@ -256,6 +323,28 @@ impl PageCovers {
         }
         let bottom = item.y - 0.25 * item.height;
         let top = item.y + item.height;
+        let chars: Vec<char> = item.text.chars().collect();
+        let painted = chars.iter().filter(|c| !c.is_whitespace()).count() as f32;
+        if item.width < MIN_EM_PER_CHAR * item.height * painted {
+            let reach = UNMEASURED_REACH * item.height * chars.len() as f32;
+            let reach_box = [
+                item.x - reach,
+                bottom,
+                item.x + item.width.max(0.0) + reach,
+                top,
+            ];
+            let covered = self
+                .covers
+                .iter()
+                .any(|cover| overlap(cover.area, reach_box) > 0.0 && hides_ink(cover.hides, item));
+            return covered.then(|| {
+                vec![Word {
+                    start: 0,
+                    end: chars.len(),
+                    covered: true,
+                }]
+            });
+        }
         let run_box = [item.x, bottom, item.x + item.width, top];
         let hiding: Vec<[f32; 4]> = self
             .covers
@@ -266,8 +355,6 @@ impl PageCovers {
         if hiding.is_empty() {
             return None;
         }
-        let chars: Vec<char> = item.text.chars().collect();
-        let share = item.width / chars.len() as f32;
         let mut words = Vec::new();
         if one_word {
             words.push(Word {
@@ -300,12 +387,8 @@ impl PageCovers {
             }
         }
         for word in &mut words {
-            let word_box = [
-                item.x + word.start as f32 * share,
-                bottom,
-                item.x + word.end as f32 * share,
-                top,
-            ];
+            let (left, right) = span(item, chars.len(), word.start, word.end, reads_back);
+            let word_box = [left, bottom, right, top];
             let area = (word_box[2] - word_box[0]) * (word_box[3] - word_box[1]);
             word.covered = area > 0.0
                 && hiding
@@ -314,6 +397,52 @@ impl PageCovers {
         }
         Some(words)
     }
+}
+
+/// Where characters `start..end` of the `len` of `item` lie across the
+/// page, each taking the same share of its width: from the left end, or
+/// from the right end when the run reads towards -x.
+fn span(item: &TextItem, len: usize, start: usize, end: usize, reads_back: bool) -> (f32, f32) {
+    let share = item.width / len as f32;
+    if reads_back {
+        (
+            item.x + (len - end) as f32 * share,
+            item.x + (len - start) as f32 * share,
+        )
+    } else {
+        (item.x + start as f32 * share, item.x + end as f32 * share)
+    }
+}
+
+/// The dictionary an `/Annots` entry names, if it names one.
+fn entry_dict<'a>(doc: &'a Document, entry: &'a Object) -> Option<&'a Dictionary> {
+    match entry {
+        Object::Reference(id) => doc.get_dictionary(*id).ok(),
+        Object::Dictionary(dict) => Some(dict),
+        _ => None,
+    }
+}
+
+/// Whether the annotation is of a kind that may cover text.
+fn covering_subtype(doc: &Document, dict: &Dictionary) -> bool {
+    matches!(
+        name(doc, dict, b"Subtype"),
+        Some(b"Redact" | b"Square" | b"Highlight")
+    )
+}
+
+/// A mark's `/QuadPoints` boxes; its `/Rect` alone when it has more boxes
+/// than are read, so that none of them goes unread.
+fn all_quads(doc: &Document, dict: &Dictionary) -> Vec<[f32; 4]> {
+    let count = dict
+        .get(b"QuadPoints")
+        .ok()
+        .and_then(|object| resolve_array(doc, object))
+        .map_or(0, |array| array.len() / 8);
+    if count > MAX_ANNOTATION_QUADS {
+        return rect(doc, dict).into_iter().collect();
+    }
+    quads(doc, dict)
 }
 
 /// A word of a run: characters `start..end`.
@@ -438,7 +567,8 @@ fn contrast(a: [u8; 3], b: [u8; 3]) -> f32 {
 /// Split the runs of `items` that `covers` covers in part into pieces
 /// covered whole or not at all (see the module docs), keeping the vectors
 /// parallel to the items aligned: a piece takes its run's clip, ActualText
-/// flag and shown run, and the first piece its coverage. Returns, per item
+/// flag and shown run, and the first uncovered piece its coverage, so the
+/// font diagnostics of the text that stays are kept. Returns, per item
 /// after the split, whether it is covered.
 pub(super) fn split_covered_words(
     covers: &PageCovers,
@@ -456,7 +586,8 @@ pub(super) fn split_covered_words(
     let verdicts: Vec<Option<Vec<Word>>> = items
         .iter()
         .zip(replaced_text.iter())
-        .map(|(item, &one_word)| covers.covered_words(item, one_word))
+        .zip(runs.iter())
+        .map(|((item, &one_word), run)| covers.covered_words(item, one_word, run.reads_back()))
         .collect();
     if verdicts
         .iter()
@@ -494,7 +625,6 @@ pub(super) fn split_covered_words(
             continue;
         }
         let chars: Vec<char> = item.text.chars().collect();
-        let share = item.width / chars.len() as f32;
         let mut item_coverage = Some(item_coverage);
         let mut i = 0;
         while i < words.len() {
@@ -503,15 +633,20 @@ pub(super) fn split_covered_words(
                 j += 1;
             }
             let (start, end) = (words[i].start, words[j].end);
+            let (left, right) = span(&item, chars.len(), start, end, run.reads_back());
             let mut piece = item.clone();
             piece.text = chars[start..end].iter().collect();
-            piece.x = item.x + start as f32 * share;
-            piece.width = (end - start) as f32 * share;
+            piece.x = left;
+            piece.width = right - left;
             covered.push(words[i].covered);
             new_items.push(piece);
             new_clips.push(clip);
             new_replaced.push(replaced);
-            new_coverage.push(item_coverage.take().unwrap_or_default());
+            new_coverage.push(if words[i].covered {
+                Vec::new()
+            } else {
+                item_coverage.take().unwrap_or_default()
+            });
             new_runs.push(run);
             i = j + 1;
         }
@@ -570,12 +705,20 @@ mod tests {
     }
 
     fn split(covers: &PageCovers, items: Vec<TextItem>) -> (Vec<TextItem>, Vec<bool>) {
+        split_reading(covers, items, false)
+    }
+
+    fn split_reading(
+        covers: &PageCovers,
+        items: Vec<TextItem>,
+        reads_back: bool,
+    ) -> (Vec<TextItem>, Vec<bool>) {
         let n = items.len();
         let mut items = items;
         let mut clips = vec![None; n];
         let mut replaced = vec![false; n];
         let mut coverage: ItemCoverage = vec![Vec::new(); n];
-        let mut runs = vec![ShownRun::default(); n];
+        let mut runs = vec![ShownRun::default().reading_back(reads_back); n];
         let covered = split_covered_words(
             covers,
             &mut items,
@@ -662,7 +805,7 @@ mod tests {
     #[test]
     fn an_actual_text_run_is_one_word() {
         let page = covers(&[([128.0, 690.0, 152.0, 715.0], Hides::All)]);
-        let words = page.covered_words(&line(), true).unwrap();
+        let words = page.covered_words(&line(), true, false).unwrap();
         assert_eq!(words.len(), 1);
         assert!(!words[0].covered);
     }
@@ -796,5 +939,125 @@ mod tests {
             ])
         });
         assert_eq!(read(&doc, page).len(), 1);
+    }
+    #[test]
+    fn a_run_reading_back_places_its_first_word_on_the_right() {
+        // Mirrored: "alpha" paints at x 155..180, "beta" at 130..150,
+        // "gamma" at 100..125.
+        let page = covers(&[([153.0, 690.0, 182.0, 715.0], Hides::All)]);
+        let (items, covered) = split_reading(&page, vec![line()], true);
+        let texts: Vec<&str> = items.iter().map(|i| i.text.as_str()).collect();
+        assert_eq!(texts, ["alpha", "beta gamma"]);
+        assert_eq!(covered, [true, false]);
+        assert_eq!((items[0].x, items[0].width), (155.0, 25.0));
+        assert_eq!((items[1].x, items[1].width), (100.0, 50.0));
+    }
+
+    #[test]
+    fn an_unmeasured_run_is_judged_whole_by_a_wide_box() {
+        // A TJ that moved the pen back: no width, glyphs painted beside x.
+        let mut back = run("secret", 100.0, 0.0);
+        back.height = 10.0;
+        let beside = covers(&[([120.0, 690.0, 140.0, 715.0], Hides::All)]);
+        assert_eq!(split(&beside, vec![back.clone()]).1, [true]);
+        // Far from where it could have painted: kept.
+        let far = covers(&[([300.0, 690.0, 340.0, 715.0], Hides::All)]);
+        assert_eq!(split(&far, vec![back.clone()]).1, [false]);
+        // Narrower than any glyphs could be: unmeasured too.
+        back.width = 3.0;
+        let left = covers(&[([60.0, 690.0, 80.0, 715.0], Hides::All)]);
+        assert_eq!(split(&left, vec![back]).1, [true]);
+    }
+
+    #[test]
+    fn the_first_uncovered_piece_keeps_the_runs_coverage() {
+        let page = covers(&[([98.0, 690.0, 127.0, 715.0], Hides::All)]);
+        let mut items = vec![line()];
+        let mut clips = vec![None];
+        let mut replaced = vec![false];
+        let mut coverage: ItemCoverage = vec![vec![Default::default()]];
+        let mut runs = vec![ShownRun::default()];
+        let covered = split_covered_words(
+            &page,
+            &mut items,
+            &mut clips,
+            &mut replaced,
+            &mut coverage,
+            &mut runs,
+        );
+        assert_eq!(covered, [true, false]);
+        assert!(coverage[0].is_empty());
+        assert_eq!(coverage[1].len(), 1);
+    }
+
+    #[test]
+    fn a_form_field_under_a_mark_is_covered() {
+        let mut field = run("fieldvalue", 100.0, 100.0);
+        field.y = 600.0;
+        field.height = 20.0;
+        let over = covers(&[([95.0, 595.0, 205.0, 625.0], Hides::All)]);
+        assert!(over.covers_field(&field));
+        let beside = covers(&[([95.0, 595.0, 140.0, 625.0], Hides::All)]);
+        assert!(!beside.covers_field(&field));
+        let yellow = covers(&[(
+            [95.0, 595.0, 205.0, 625.0],
+            Hides::LowContrast([255, 255, 0]),
+        )]);
+        assert!(!yellow.covers_field(&field));
+    }
+
+    fn redact_at(doc: &mut Document, x: f32) -> Object {
+        Object::Reference(doc.add_object(dictionary! {
+            "Type" => "Annot", "Subtype" => "Redact",
+            "Rect" => nums(&[x, 10.0, x + 1.0, 11.0]),
+        }))
+    }
+
+    #[test]
+    fn a_page_past_the_reading_bounds_is_covered_whole() {
+        // More cover boxes than are held.
+        let (doc, page) = page_with(|doc| {
+            Object::Array(
+                (0..=MAX_COVER_BOXES)
+                    .map(|i| redact_at(doc, i as f32))
+                    .collect(),
+            )
+        });
+        assert_eq!(read(&doc, page), PageCovers::whole_page().covers);
+        // A redaction past the entries read.
+        let (doc, page) = page_with(|doc| {
+            let link = doc.add_object(dictionary! { "Type" => "Annot", "Subtype" => "Link" });
+            let mut entries = vec![Object::Reference(link); MAX_ANNOTS_PER_PAGE];
+            entries.push(redact_at(doc, 1.0));
+            Object::Array(entries)
+        });
+        assert_eq!(read(&doc, page), PageCovers::whole_page().covers);
+        // Links past them leave the page as it is.
+        let (doc, page) = page_with(|doc| {
+            let link = doc.add_object(dictionary! { "Type" => "Annot", "Subtype" => "Link" });
+            Object::Array(vec![Object::Reference(link); MAX_ANNOTS_PER_PAGE + 5])
+        });
+        assert!(read(&doc, page).is_empty());
+    }
+
+    #[test]
+    fn a_mark_with_more_quads_than_are_read_covers_its_rect() {
+        let (doc, page) = page_with(|doc| {
+            let quads: Vec<f32> = (0..=MAX_ANNOTATION_QUADS)
+                .flat_map(|_| [10.0, 20.0, 30.0, 20.0, 10.0, 10.0, 30.0, 10.0])
+                .collect();
+            Object::Array(vec![Object::Reference(doc.add_object(dictionary! {
+                "Type" => "Annot", "Subtype" => "Redact",
+                "Rect" => nums(&[0.0, 0.0, 500.0, 500.0]),
+                "QuadPoints" => nums(&quads),
+            }))])
+        });
+        assert_eq!(
+            read(&doc, page),
+            [Cover {
+                area: [0.0, 0.0, 500.0, 500.0],
+                hides: Hides::All
+            }]
+        );
     }
 }

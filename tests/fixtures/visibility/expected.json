@@ -204,7 +204,7 @@
       "file": "cover_partial_line.pdf",
       "pages": [
         {
-          "hidden_stretches": 2,
+          "hidden_stretches": 4,
           "in": [
             "partleada",
             "parttaila",
@@ -212,13 +212,18 @@
             "partwordgrazed",
             "parttailb",
             "partleadc",
-            "parttailc"
+            "parttailc",
+            "mirrorkept",
+            "penbacklead",
+            "penbacktail"
           ],
           "invisible_stretches": 0,
           "needs_ocr": false,
           "out": [
             "partwordsplit",
-            "partwordmost"
+            "partwordmost",
+            "mirrorgone",
+            "penbackword"
           ],
           "page": 1
         }
@@ -249,7 +254,26 @@
           "page": 1
         }
       ],
-      "title": "An invisible text layer over a scan image"
+      "title": "An invisible text layer over a scan of the same words"
+    },
+    {
+      "cases": "7",
+      "file": "invisible_ocr_unmatched.pdf",
+      "pages": [
+        {
+          "hidden_stretches": 0,
+          "in": [],
+          "invisible_stretches": 1,
+          "needs_ocr": true,
+          "out": [
+            "unmatchedone",
+            "unmatchedtwo",
+            "unmatchedthree"
+          ],
+          "page": 1
+        }
+      ],
+      "title": "An invisible text layer over a scan without its words"
     },
     {
       "cases": "8",
@@ -421,6 +445,25 @@
         }
       ],
       "title": "Fill-and-stroke text, visible and covered"
+    },
+    {
+      "cases": "1",
+      "file": "cover_form_field.pdf",
+      "pages": [
+        {
+          "hidden_stretches": 1,
+          "in": [
+            "formvaluekept"
+          ],
+          "invisible_stretches": 0,
+          "needs_ocr": false,
+          "out": [
+            "formvaluegone"
+          ],
+          "page": 1
+        }
+      ],
+      "title": "A form field value under a redaction"
     }
   ],
   "generator": "examples/annotation_cover_fixtures.rs"

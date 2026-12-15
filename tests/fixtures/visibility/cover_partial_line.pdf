@@ -4,10 +4,10 @@
 <</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding/FirstChar 32/LastChar 126/Widths[278 556 556 556 556 889 556 556 333 333 556 556 278 333 278 556 556 556 556 556 556 556 556 556 556 556 278 278 556 556 556 556 556 667 667 722 722 667 611 778 722 278 500 667 556 833 722 778 667 778 722 667 611 722 667 944 667 667 611 556 556 556 556 556 556 556 556 500 556 556 278 556 556 222 222 500 222 833 556 556 556 556 333 500 278 556 500 722 500 500 500 556 556 556 556]>>
 endobj
 2 0 obj
-<</Type/Pages/Kids[7 0 R]/Count 1>>
+<</Type/Pages/Kids[9 0 R]/Count 1>>
 endobj
 3 0 obj
-<</Length 1413>>stream
+<</Length 1644>>stream
 BT /F1 11 Tf 0 Tr 0 g 72 720 Td (partleada partwordsplit parttaila) Tj ET
 BT /F1 11 Tf 0 Tr 0 g 72 690 Td (partleadb) Tj ET
 BT /F1 11 Tf 0 Tr 0 g 120.917 690 Td (partwordgrazed) Tj ET
@@ -15,6 +15,10 @@ BT /F1 11 Tf 0 Tr 0 g 200.392 690 Td (parttailb) Tj ET
 BT /F1 11 Tf 0 Tr 0 g 72 660 Td (partleadc) Tj ET
 BT /F1 11 Tf 0 Tr 0 g 120.300995 660 Td (partwordmost) Tj ET
 BT /F1 11 Tf 0 Tr 0 g 189.986 660 Td (parttailc) Tj ET
+BT /F1 11 Tf -1 0 0 1 177.732 630 Tm (mirrorgone mirrorkept) Tj ET
+BT /F1 11 Tf 0 Tr 0 g 72 600 Td (penbacklead) Tj ET
+BT /F1 11 Tf 137.428 600 Td [(penbackword) 6503] TJ ET
+BT /F1 11 Tf 0 Tr 0 g 205.903 600 Td (penbacktail) Tj ET
 BT /F1 11 Tf 0 g 72 300 Td (This paragraph of ordinary visible text keeps every fixture page a text page.) Tj ET
 BT /F1 11 Tf 0 g 72 286 Td (It carries enough characters for the detector to read the page as text,) Tj ET
 BT /F1 11 Tf 0 g 72 272 Td (even when the page also draws a picture somewhere above it.) Tj ET
@@ -38,28 +42,36 @@ endobj
 <</Type/Annot/Subtype/Redact/Rect[146.9518 654.25 188.928 674]>>
 endobj
 7 0 obj
-<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 1 0 R>>/XObject<<>>>>/Contents 3 0 R/Annots[4 0 R 5 0 R 6 0 R]>>
+<</Type/Annot/Subtype/Redact/Rect[123.558 626.25 178.732 642]>>
 endobj
 8 0 obj
-<</Type/Catalog/Pages 2 0 R>>
+<</Type/Annot/Subtype/Redact/Rect[136.428 596.25 203.845 612]>>
 endobj
 9 0 obj
+<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 1 0 R>>/XObject<<>>>>/Contents 3 0 R/Annots[4 0 R 5 0 R 6 0 R 7 0 R 8 0 R]>>
+endobj
+10 0 obj
+<</Type/Catalog/Pages 2 0 R>>
+endobj
+11 0 obj
 <</Title(Marks over part of a line)/Subject(Synthetic test fixture.)/Producer(pdf-inspector examples/annotation_cover_fixtures.rs)>>
 endobj
 xref
-0 10
+0 12
 0000000000 65535 f 
 0000000015 00000 n 
 0000000517 00000 n 
 0000000568 00000 n 
-0000002031 00000 n 
-0000002110 00000 n 
-0000002190 00000 n 
-0000002270 00000 n 
-0000002420 00000 n 
-0000002465 00000 n 
+0000002262 00000 n 
+0000002341 00000 n 
+0000002421 00000 n 
+0000002501 00000 n 
+0000002580 00000 n 
+0000002659 00000 n 
+0000002821 00000 n 
+0000002867 00000 n 
 trailer
-<</Root 8 0 R/Info 9 0 R/Size 10>>
+<</Root 10 0 R/Info 11 0 R/Size 12>>
 startxref
-2613
+3016
 %%EOF

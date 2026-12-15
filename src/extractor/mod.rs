@@ -41,6 +41,7 @@ use content_stream::extract_page_text_items_with_options;
 pub(crate) use content_stream::TextExtractionOptions;
 pub(crate) use display_frame::DisplayPage;
 pub use display_frame::PositionFrame;
+use optional_content::OffLayers;
 pub(crate) use xobjects::MAX_FORM_XOBJECT_DEPTH;
 
 /// Options of the positioned-text and region APIs, taken by their
@@ -949,7 +950,8 @@ fn extract_positioned_text_impl(
     // like links, so positional consumers keep them on the text they cover;
     // in the visible-box frame they take the page's (turned) shift as well.
     // A field whose widget is in off optional content is hidden text: left
-    // out, and counted with the page's hidden text.
+    // out, and counted with the page's hidden text. So is a field under an
+    // annotation that covers it (see `annotation_covers`).
     let (form_items, off_fields) = links::extract_form_fields_and_off(doc, &page_id_to_num);
     for (page, fields) in off_fields {
         if page_filter.is_none_or(|filter| filter.contains(&page)) {
@@ -958,9 +960,27 @@ fn extract_positioned_text_impl(
             hidden.stretches += fields;
         }
     }
+    let mut field_covers: HashMap<u32, annotation_covers::PageCovers> = HashMap::new();
+    let mut layers = None;
     let form_items: Vec<TextItem> = form_items
         .into_iter()
         .filter(|item| page_filter.is_none_or(|filter| filter.contains(&item.page)))
+        .filter(|item| {
+            let Some(&page_id) = pages.get(&item.page) else {
+                return true;
+            };
+            let covers = field_covers.entry(item.page).or_insert_with(|| {
+                let layers = layers.get_or_insert_with(|| OffLayers::read(doc));
+                annotation_covers::PageCovers::read(doc, page_id, item.page, layers)
+            });
+            if covers.covers_field(item) {
+                let hidden = hidden_text.entry(item.page).or_default();
+                hidden.runs += 1;
+                hidden.stretches += 1;
+                return false;
+            }
+            true
+        })
         .map(|mut item| {
             let rotation = page_rotations
                 .get(&item.page)
