@@ -181,8 +181,21 @@ pub(crate) struct FontWidthInfo {
     /// For Type1/TrueType: 0.001 (widths in 1000ths of em)
     /// For Type3: FontMatrix[0] (e.g., 0.00048828125 for 2048-unit grid)
     pub(crate) units_scale: f32,
-    /// Writing mode: 0 = horizontal (default), 1 = vertical
-    pub(crate) wmode: u8,
+    /// How a font written top to bottom (a `-V` encoding, `/WMode 1`)
+    /// advances down the page; `None` for one written left to right.
+    pub(crate) vertical: Option<VerticalMetrics>,
+}
+
+/// The advances down the page of a font written top to bottom, in font
+/// units: `/W2`'s and `/DW2`'s `w1y`, turned to point down
+/// (lawkitt/pdf-inspector#36).
+#[derive(Debug, Clone)]
+pub(crate) struct VerticalMetrics {
+    /// The advance of a glyph `advances` does not name: `/DW2`'s, 1000
+    /// by default.
+    pub(crate) default_advance: f32,
+    /// The advances `/W2` names, by code.
+    pub(crate) advances: HashMap<u16, f32>,
 }
 
 /// Glyphs a width table has to carry, all sharing one advance, before it

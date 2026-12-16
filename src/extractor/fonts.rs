@@ -6,7 +6,7 @@ use crate::glyph_names::glyph_name_to_string;
 use crate::tounicode::{CidDecodeStats, CodeMapping, FontCMaps};
 use crate::types::{
     BaseEncoding, BoldSource, FontEncoding, FontEncodingMap, FontLabel, FontWidthInfo,
-    PageFontEncodings, PageFontKinds, PageFontWidths, PendingCoverage,
+    PageFontEncodings, PageFontKinds, PageFontWidths, PendingCoverage, VerticalMetrics,
 };
 use log::debug;
 use lopdf::{Document, Encoding, Object, ObjectId};
@@ -343,15 +343,18 @@ pub(crate) fn build_type3_y_flips(
 /// horizontal baseline, over it as the text matrix and size say: a Type1,
 /// MMType1, TrueType or Type0 font that embeds no program, so a viewer
 /// draws it with an upright substitute, written left to right (a Type0
-/// font's encoding a name ending in `-H`, no `/WMode 1`), whose
-/// `/FontBBox`, when it gives one, reaches over a quarter em above the
-/// baseline (lawkitt/pdf-inspector#36).
+/// font's encoding a name ending in `-H`, no `/WMode 1`), with no
+/// `/FontMatrix` of its own, whose descriptor, when it has one, reads as a
+/// dictionary (a stream's, as viewers read it) and whose `/FontBBox`, when
+/// it gives one, reaches over a quarter em above the baseline
+/// (lawkitt/pdf-inspector#36).
 ///
 /// Every other font may draw under its baseline or along another axis: a
 /// Type3 font's matrix may turn and move its glyphs, an embedded program's
-/// own `/FontMatrix` may turn them over and its outlines may lie under the
-/// baseline, and a vertical font's glyphs hang under the pen. Its glyphs
-/// are judged on both sides of their baseline.
+/// own `/FontMatrix` or the font's may turn them over and its outlines may
+/// lie under the baseline, and a vertical font's glyphs hang under the
+/// pen. A descriptor or box it cannot read is in doubt. Its glyphs are
+/// judged on both sides of their baseline.
 pub(crate) fn build_upright_fonts(
     doc: &Document,
     fonts: &std::collections::BTreeMap<Vec<u8>, &lopdf::Dictionary>,
@@ -383,16 +386,36 @@ fn font_is_upright(doc: &Document, font: &lopdf::Dictionary) -> bool {
         .ok()
         .and_then(num)
         .is_some_and(|mode| mode != 0.0);
-    fn descriptor_of<'a>(
+    // A dictionary key, or a stream's dictionary, as PDFium and MuPDF read
+    // a `/FontDescriptor`: `Err` when the key is there but unreadable.
+    fn dict_at<'a>(
         doc: &'a Document,
         dict: &'a lopdf::Dictionary,
-    ) -> Option<&'a lopdf::Dictionary> {
-        dict.get(b"FontDescriptor")
-            .ok()
-            .and_then(|o| resolve_dict(doc, o))
+        key: &[u8],
+    ) -> Result<Option<&'a lopdf::Dictionary>, ()> {
+        let Ok(object) = dict.get(key) else {
+            return Ok(None);
+        };
+        let object = match object {
+            Object::Reference(r) => doc.get_object(*r).map_err(|_| ())?,
+            other => other,
+        };
+        match object {
+            Object::Dictionary(d) => Ok(Some(d)),
+            Object::Stream(s) => Ok(Some(&s.dict)),
+            _ => Err(()),
+        }
+    }
+    // A matrix on the font itself may turn its glyphs over, whatever its
+    // descriptor says.
+    let has_matrix = |dict: &lopdf::Dictionary| dict.get(b"FontMatrix").is_ok();
+    if has_matrix(font) {
+        return false;
     }
     let descriptor = match name(font, b"Subtype").as_deref() {
-        Some(b"Type1" | b"MMType1" | b"TrueType") if !vertical => descriptor_of(doc, font),
+        Some(b"Type1" | b"MMType1" | b"TrueType") if !vertical => {
+            dict_at(doc, font, b"FontDescriptor")
+        }
         Some(b"Type0") if !vertical => {
             if !name(font, b"Encoding").is_some_and(|encoding| encoding.ends_with(b"-H")) {
                 return false;
@@ -406,28 +429,30 @@ fn font_is_upright(doc: &Document, font: &lopdf::Dictionary) -> bool {
             else {
                 return false;
             };
-            descriptor_of(doc, cid_font)
+            if has_matrix(cid_font) {
+                return false;
+            }
+            dict_at(doc, cid_font, b"FontDescriptor")
         }
         _ => return false,
     };
-    let Some(descriptor) = descriptor else {
-        return true;
+    let descriptor = match descriptor {
+        Ok(Some(descriptor)) => descriptor,
+        Ok(None) => return true,
+        // A descriptor it cannot read: in doubt.
+        Err(()) => return false,
     };
     let embedded = [b"FontFile".as_slice(), b"FontFile2", b"FontFile3"]
         .iter()
         .any(|key| descriptor.get(key).is_ok());
-    let low_box = descriptor
-        .get(b"FontBBox")
-        .ok()
-        .and_then(|o| resolve_array(doc, o))
-        .is_some_and(|bbox| {
-            let at = |i: usize| bbox.get(i).and_then(num);
-            match (at(1), at(3)) {
-                (Some(y0), Some(y1)) => y0.max(y1) <= 250.0,
-                // A box it cannot read: in doubt.
-                _ => true,
-            }
-        });
+    let low_box = descriptor.get(b"FontBBox").is_ok_and(|o| {
+        let at = |i: usize| resolve_array(doc, o)?.get(i).and_then(num);
+        match (at(1), at(3)) {
+            (Some(y0), Some(y1)) => y0.max(y1) <= 250.0,
+            // A box it cannot read: in doubt.
+            _ => true,
+        }
+    });
     !embedded && !low_box
 }
 
@@ -592,7 +617,7 @@ fn base14_fallback_widths(
         space_width,
         is_cid: false,
         units_scale: 0.001,
-        wmode: 0,
+        vertical: None,
     })
 }
 
@@ -699,7 +724,7 @@ pub(crate) fn parse_simple_font_widths(
         space_width,
         is_cid: false,
         units_scale,
-        wmode: 0,
+        vertical: None,
     })
 }
 
@@ -750,14 +775,8 @@ pub(crate) fn parse_type0_widths(
             250
         });
 
-    let wmode = font_dict
-        .get(b"WMode")
-        .ok()
-        .and_then(|o| match o {
-            Object::Integer(n) => Some(*n as u8),
-            _ => None,
-        })
-        .unwrap_or(0);
+    let vertical =
+        writes_top_to_bottom(doc, font_dict).then(|| vertical_metrics(doc, cid_font_dict));
 
     Some(FontWidthInfo {
         widths,
@@ -765,8 +784,88 @@ pub(crate) fn parse_type0_widths(
         space_width,
         is_cid: true,
         units_scale: 0.001, // CID fonts use standard 1000-unit system
-        wmode,
+        vertical,
     })
+}
+
+/// Whether a Type0 font is written top to bottom: a `/WMode 1` on it, an
+/// encoding whose name ends in `-V` (`Identity-V`, `UniJIS-UCS2-V`), or an
+/// embedded CMap with `/WMode 1` (lawkitt/pdf-inspector#36).
+fn writes_top_to_bottom(doc: &Document, font_dict: &lopdf::Dictionary) -> bool {
+    let resolve = |o: &Object| match o {
+        Object::Reference(r) => doc.get_object(*r).ok().cloned(),
+        other => Some(other.clone()),
+    };
+    let vertical_mode = |dict: &lopdf::Dictionary| {
+        dict.get(b"WMode")
+            .ok()
+            .and_then(resolve)
+            .and_then(|o| get_number(&o))
+            .is_some_and(|mode| mode != 0.0)
+    };
+    vertical_mode(font_dict)
+        || match font_dict.get(b"Encoding").ok().and_then(resolve) {
+            Some(Object::Name(name)) => name.ends_with(b"-V"),
+            Some(Object::Stream(cmap)) => vertical_mode(&cmap.dict),
+            _ => false,
+        }
+}
+
+/// The advances down the page of a CID font written top to bottom, from
+/// its `/DW2` (`[880 -1000]` by default) and `/W2`.
+fn vertical_metrics(doc: &Document, cid_font: &lopdf::Dictionary) -> VerticalMetrics {
+    let array = |key: &[u8]| {
+        cid_font
+            .get(key)
+            .ok()
+            .and_then(|o| resolve_array(doc, o))
+            .cloned()
+            .unwrap_or_default()
+    };
+    let num = |o: &Object| match o {
+        Object::Reference(r) => doc.get_object(*r).ok().and_then(get_number),
+        other => get_number(other),
+    };
+    let default_advance = array(b"DW2")
+        .get(1)
+        .and_then(num)
+        .map_or(1000.0, |w1y| -w1y);
+    let mut advances = HashMap::new();
+    let w2 = array(b"W2");
+    let mut i = 0;
+    // `[c [w1y vx vy …]]` from code `c` on, or `[first last w1y vx vy]`.
+    while i < w2.len() && advances.len() < crate::tounicode::MAX_CID_W_EXPANSION {
+        let Some(first) = num(&w2[i]) else {
+            i += 1;
+            continue;
+        };
+        let first = first as u16;
+        match w2.get(i + 1) {
+            Some(list @ (Object::Array(_) | Object::Reference(_))) => {
+                let entries = resolve_array(doc, list).cloned().unwrap_or_default();
+                for (j, [w1y, ..]) in entries.as_chunks::<3>().0.iter().enumerate() {
+                    if let Some(w1y) = num(w1y) {
+                        advances.insert(first.wrapping_add(j as u16), -w1y);
+                    }
+                }
+                i += 2;
+            }
+            Some(last) => {
+                if let (Some(last), Some(w1y)) = (num(last), w2.get(i + 2).and_then(num)) {
+                    let room = crate::tounicode::MAX_CID_W_EXPANSION - advances.len();
+                    for code in (first..=last as u16).take(room) {
+                        advances.insert(code, -w1y);
+                    }
+                }
+                i += 5;
+            }
+            None => break,
+        }
+    }
+    VerticalMetrics {
+        default_advance,
+        advances,
+    }
 }
 
 /// Parse a CID W array into widths map
@@ -3672,7 +3771,7 @@ mod tests {
                 space_width: 600,
                 is_cid: true,
                 units_scale: 0.001,
-                wmode: 0,
+                vertical: None,
             },
         );
         widths
@@ -4791,7 +4890,7 @@ mod tests {
                 .unwrap_or(default_width),
             is_cid,
             units_scale: 0.001,
-            wmode: 0,
+            vertical: None,
         }
     }
 

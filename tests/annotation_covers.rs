@@ -59,8 +59,10 @@ fn width(text: &str, tc: f32) -> f32 {
 /// written top to bottom (Identity-V, every width 1000), `/F11` a TrueType
 /// font of widths 600 whose font box hangs under the baseline, `/F12` a
 /// Type1 font of widths 600 whose embedded program's matrix turns its
-/// glyphs over, the forms `/X1`, … showing `forms`, and `marks` as the
-/// page's annotations.
+/// glyphs over, `/F13` the same with its descriptor a stream, `/F14` a
+/// Type1 font of widths 600 whose own `/FontMatrix` turns its glyphs over,
+/// the forms `/X1`, … showing `forms`, and `marks` as the page's
+/// annotations.
 fn pdf(content: &str, forms: &[&str], marks: Vec<Dictionary>) -> Vec<u8> {
     let mut doc = Document::with_version("1.7");
     let pages_id = doc.new_object_id();
@@ -170,9 +172,29 @@ endcmap CMapName currentdict /CMap defineresource pop end end"
         "FirstChar" => 0, "LastChar" => 255, "Widths" => vec![Object::Integer(600); 256],
         "FontDescriptor" => turned_box,
     });
+    let stream_descriptor = doc.add_object(Stream::new(
+        dictionary! {
+            "Type" => "FontDescriptor", "FontName" => "TestTurned", "Flags" => 32,
+            "FontBBox" => vec![0.into(), (-200).into(), 600.into(), 800.into()],
+            "ItalicAngle" => 0, "Ascent" => 800, "Descent" => -200,
+            "CapHeight" => 700, "StemV" => 80, "FontFile" => program,
+        },
+        Vec::new(),
+    ));
+    let f13 = doc.add_object(dictionary! {
+        "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "TestTurned",
+        "FirstChar" => 0, "LastChar" => 255, "Widths" => vec![Object::Integer(600); 256],
+        "FontDescriptor" => stream_descriptor,
+    });
+    let f14 = doc.add_object(dictionary! {
+        "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica",
+        "FirstChar" => 0, "LastChar" => 255, "Widths" => vec![Object::Integer(600); 256],
+        "FontMatrix" => nums(&[0.001, 0.0, 0.0, -0.001, 0.0, 0.0]),
+    });
     let fonts = dictionary! {
         "F1" => f1, "F2" => f2, "F3" => f3, "F4" => f4, "F5" => f5, "F6" => f6,
         "F7" => f7, "F8" => f8, "F9" => f9, "F10" => f10, "F11" => f11, "F12" => f12,
+        "F13" => f13, "F14" => f14,
     };
     let mut xobjects = Dictionary::new();
     for (i, form) in forms.iter().enumerate() {
@@ -1057,6 +1079,65 @@ fn a_mark_over_type3_glyphs_taller_than_their_font_box_takes_the_span() {
         ),
         &[],
         vec![redact([71.0, 300.6, 101.0, 309.0])],
+    );
+    let (md, hidden) = read(&pdf);
+    assert_left_out(&md, &["4321"]);
+    assert_eq!(hidden, 1, "{md}");
+}
+
+#[test]
+fn a_mark_over_the_lower_glyphs_of_a_span_written_top_to_bottom_takes_it() {
+    // Identity-V steps the pen down the page an em a glyph: from y 700
+    // the digits fill 688..700, 676..688, 664..676 and 652..664, and the
+    // mark holds the last three but not the first
+    // (lawkitt/pdf-inspector#36, privacy re-read P1-1).
+    let pdf = pdf(
+        "BT /F10 12 Tf 0 g 300 700 Td /Span << /ActualText (4321) >> BDC \
+         <0001000200030004> Tj EMC ET",
+        &[],
+        vec![redact([292.0, 650.0, 308.0, 687.0])],
+    );
+    let (md, hidden) = read(&pdf);
+    assert_left_out(&md, &["4321"]);
+    assert_eq!(hidden, 1, "{md}");
+}
+
+#[test]
+fn a_tight_mark_under_a_span_of_a_font_whose_descriptor_is_a_stream_takes_it() {
+    // A viewer reads a descriptor written as a stream by its dictionary,
+    // and draws the embedded program turned over, under the baseline at y
+    // 300, exactly under the mark (lawkitt/pdf-inspector#36, privacy
+    // re-read P1-2).
+    let y = 300.0;
+    let length = 4.0 * 7.2;
+    let pdf = pdf(
+        &format!(
+            "BT /F13 12 Tf 0 g {LEFT} {y} Td /Span << /ActualText (4321) >> BDC \
+             (4321) Tj EMC ET"
+        ),
+        &[],
+        vec![redact([LEFT, y - 12.0, LEFT + length, y])],
+    );
+    let (md, hidden) = read(&pdf);
+    assert_left_out(&md, &["4321"]);
+    assert_eq!(hidden, 1, "{md}");
+}
+
+#[test]
+fn a_tight_mark_under_a_span_of_a_font_with_a_matrix_of_its_own_takes_it() {
+    // A `/FontMatrix` on a font that is not Type3 says nothing a viewer
+    // must honour, but one may: the glyphs it turns over stand under the
+    // baseline at y 300, exactly under the mark (lawkitt/pdf-inspector#36,
+    // privacy re-read P3-6).
+    let y = 300.0;
+    let length = 4.0 * 7.2;
+    let pdf = pdf(
+        &format!(
+            "BT /F14 12 Tf 0 g {LEFT} {y} Td /Span << /ActualText (4321) >> BDC \
+             (4321) Tj EMC ET"
+        ),
+        &[],
+        vec![redact([LEFT, y - 12.0, LEFT + length, y])],
     );
     let (md, hidden) = read(&pdf);
     assert_left_out(&md, &["4321"]);
