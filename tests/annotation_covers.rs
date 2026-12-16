@@ -1703,3 +1703,67 @@ fn a_tight_mark_under_a_span_of_a_font_a_graphics_state_stream_sets_takes_it() {
     assert_left_out(&md, &["4321"]);
     assert_eq!(hidden, 1, "{md}");
 }
+
+#[test]
+fn a_mark_over_a_span_of_a_type3_font_turned_over_on_an_almost_flat_axis_takes_it() {
+    // `/F5`'s matrix turns its glyphs over, and the text matrix's y axis
+    // lies almost along x: the glyphs stand a hair high, all under the
+    // mark (lawkitt/pdf-inspector#36, privacy re-read of 2e5ab0c, P1-1).
+    for d in ["-0.0000009", "-0.0001"] {
+        let pdf = pdf(
+            &format!(
+                "BT /F5 1000 Tf 1 Tz 0 g 1 0 1 {d} {LEFT} 300 Tm \
+                 /Span << /ActualText (4321) >> BDC (4321) Tj EMC ET"
+            ),
+            &[],
+            vec![redact([0.0, 290.0, 612.0, 310.0])],
+        );
+        let (md, hidden) = read(&pdf);
+        assert_left_out(&md, &["4321"]);
+        assert_eq!(hidden, 1, "{d}: {md}");
+    }
+}
+
+#[test]
+fn a_mark_under_exactly_half_of_a_glyph_turned_over_takes_its_span() {
+    // The mark reaches from under the glyph to the middle of its box turned
+    // over, as `main` sums that box: `main` takes the span, and an area
+    // summed otherwise fell a hair short (lawkitt/pdf-inspector#36, privacy
+    // re-read of 2e5ab0c, P1-2). Set clear of the control paragraph.
+    let (x, y) = (LEFT + 410.0, 125.012);
+    let pdf = pdf(
+        &format!(
+            "BT /F1 12 Tf 0 g {x} {y} Td /Span << /ActualText (4321) >> BDC \
+             (4321) Tj EMC ET"
+        ),
+        &[],
+        vec![redact([
+            x - 1.0,
+            110.0,
+            x + width("4", 0.0) + 1.0,
+            120.511925,
+        ])],
+    );
+    let (md, hidden) = read(&pdf);
+    assert_left_out(&md, &["4321"]);
+    assert_eq!(hidden, 1, "{md}");
+}
+
+#[test]
+fn a_mark_under_a_run_of_a_type3_font_turned_over_on_an_almost_flat_axis_takes_it() {
+    // The run of the span test above, with no span: its frame is the one
+    // `main` judged it in, so a mark under its baseline takes it as on
+    // `main` (lawkitt/pdf-inspector#36, privacy re-read of 2e5ab0c, P1-1).
+    for d in ["-0.0000009", "-0.0001"] {
+        for mark in [[70.0, 299.0, 80.0, 300.0], [0.0, 200.0, 612.0, 300.0]] {
+            let pdf = pdf(
+                &format!("BT /F5 1000 Tf 1 Tz 0 g 1 0 1 {d} {LEFT} 300 Tm (4321) Tj ET"),
+                &[],
+                vec![redact(mark)],
+            );
+            let (md, hidden) = read(&pdf);
+            assert_left_out(&md, &["4321"]);
+            assert_eq!(hidden, 1, "{d} {mark:?}: {md}");
+        }
+    }
+}

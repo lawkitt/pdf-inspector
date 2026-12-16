@@ -828,10 +828,18 @@ fn vertical_metrics(doc: &Document, cid_font: &lopdf::Dictionary) -> VerticalMet
         .and_then(num)
         .map_or(1000.0, |w1y| -w1y);
     let mut advances = HashMap::new();
-    let w2 = array(b"W2");
+    let w2: &[Object] = cid_font
+        .get(b"W2")
+        .ok()
+        .and_then(|o| resolve_array(doc, o))
+        .map_or(&[], Vec::as_slice);
     let mut i = 0;
+    // Every entry counts, overwrites included, as for `/W`: a list the
+    // array names over and over counts each time, up to the cap.
+    let mut assigned = 0usize;
     // `[c [w1y vx vy …]]` from code `c` on, or `[first last w1y vx vy]`.
-    while i < w2.len() && advances.len() < crate::tounicode::MAX_CID_W_EXPANSION {
+    while i < w2.len() && assigned < crate::tounicode::MAX_CID_W_EXPANSION {
+        let room = crate::tounicode::MAX_CID_W_EXPANSION - assigned;
         let Some(first) = num(&w2[i]) else {
             i += 1;
             continue;
@@ -839,8 +847,9 @@ fn vertical_metrics(doc: &Document, cid_font: &lopdf::Dictionary) -> VerticalMet
         let first = first as u16;
         match w2.get(i + 1) {
             Some(list @ (Object::Array(_) | Object::Reference(_))) => {
-                let entries = resolve_array(doc, list).cloned().unwrap_or_default();
-                for (j, [w1y, ..]) in entries.as_chunks::<3>().0.iter().enumerate() {
+                let entries = resolve_array(doc, list).map_or(&[][..], Vec::as_slice);
+                for (j, [w1y, ..]) in entries.as_chunks::<3>().0.iter().take(room).enumerate() {
+                    assigned += 1;
                     if let Some(w1y) = num(w1y) {
                         advances.insert(first.wrapping_add(j as u16), -w1y);
                     }
@@ -849,8 +858,8 @@ fn vertical_metrics(doc: &Document, cid_font: &lopdf::Dictionary) -> VerticalMet
             }
             Some(last) => {
                 if let (Some(last), Some(w1y)) = (num(last), w2.get(i + 2).and_then(num)) {
-                    let room = crate::tounicode::MAX_CID_W_EXPANSION - advances.len();
                     for code in (first..=last as u16).take(room) {
+                        assigned += 1;
                         advances.insert(code, -w1y);
                     }
                 }
@@ -3604,6 +3613,32 @@ fn text_score(text: &str) -> TextScore {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_w2_list_named_over_and_over_counts_every_time_it_is_named() {
+        // `/W2 [0 R 0 R …]` naming one long list walked all of it for each
+        // pair, however many: every entry it assigns counts towards the cap,
+        // as for `/W` (lawkitt/pdf-inspector#36).
+        use lopdf::{dictionary, Document, Object};
+        let mut doc = Document::with_version("1.7");
+        let per_list = 40_000;
+        let list = doc.add_object(Object::Array(vec![Object::Integer(-1000); per_list * 3]));
+        let mut w2 = Vec::new();
+        for _ in 0..2 {
+            w2.extend([Object::Integer(0), Object::Reference(list)]);
+        }
+        let tall = vec![
+            Object::Integer(-777),
+            Object::Integer(0),
+            Object::Integer(0),
+        ];
+        w2.extend([Object::Integer(5), Object::Array(tall)]);
+        let metrics = super::vertical_metrics(&doc, &dictionary! { "W2" => w2 });
+        // The two lists assign 80,000 advances, past the cap of 65,536: the
+        // pair after them is not read.
+        assert_eq!(metrics.advances.len(), per_list);
+        assert_eq!(metrics.advances.get(&5), Some(&1000.0));
+    }
 
     #[test]
     fn a_cmap_program_with_a_percent_sign_in_a_string_still_writes_down() {
