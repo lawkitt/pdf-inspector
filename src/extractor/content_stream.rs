@@ -1484,7 +1484,7 @@ pub(crate) fn extract_page_text_items_with_options(
                             if let (true, Some(raw), Some(pen)) = (
                                 measure_glyphs,
                                 get_operand_bytes(&op.operands[0]),
-                                font_widths.get(&current_font).and_then(|font| {
+                                font_widths.get(&current_font).map(|font| {
                                     GlyphPen::new(
                                         font,
                                         current_font_size,
@@ -2031,7 +2031,7 @@ pub(crate) fn extract_page_text_items_with_options(
                                     if let (true, Some(raw), Some(pen)) = (
                                         measure_glyphs,
                                         get_operand_bytes(element),
-                                        font_info.and_then(|font| {
+                                        font_info.map(|font| {
                                             GlyphPen::new(
                                                 font,
                                                 current_font_size,
@@ -2506,7 +2506,7 @@ pub(crate) fn extract_page_text_items_with_options(
                             if let (true, Some(raw), Some(pen)) = (
                                 measure_glyphs,
                                 get_operand_bytes(show_operand),
-                                font_widths.get(&current_font).and_then(|font| {
+                                font_widths.get(&current_font).map(|font| {
                                     GlyphPen::new(
                                         font,
                                         current_font_size,

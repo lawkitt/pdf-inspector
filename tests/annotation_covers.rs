@@ -70,7 +70,8 @@ fn width(text: &str, tc: f32) -> f32 {
 /// embedded CMap's dictionary alone says `/WMode 1`, so it may be written
 /// either way, `/F20` the `/F17` font with the program's `/WMode` packed
 /// between a name and a comment, `/F21` the `/F3` font encoded by a
-/// CMap named `TestCustom-V`, none of Adobe's, the forms
+/// CMap named `TestCustom-V`, none of Adobe's, `/F22` the `/F19` font's
+/// descendant under `Identity-V`, the forms
 /// `/X1`, … showing `forms`, and `marks` as the page's annotations.
 fn pdf(content: &str, forms: &[&str], marks: Vec<Dictionary>) -> Vec<u8> {
     let mut doc = Document::with_version("1.7");
@@ -328,11 +329,17 @@ endcmap CMapName currentdict /CMap defineresource pop end end"
         "DescendantFonts" => vec![cid_font.into()],
         "ToUnicode" => to_unicode,
     });
+    let f22 = doc.add_object(dictionary! {
+        "Type" => "Font", "Subtype" => "Type0", "BaseFont" => "TestCID",
+        "Encoding" => "Identity-V",
+        "DescendantFonts" => vec![wide_cid.into()],
+        "ToUnicode" => to_unicode,
+    });
     let fonts = dictionary! {
         "F1" => f1, "F2" => f2, "F3" => f3, "F4" => f4, "F5" => f5, "F6" => f6,
         "F7" => f7, "F8" => f8, "F9" => f9, "F10" => f10, "F11" => f11, "F12" => f12,
         "F13" => f13, "F14" => f14, "F15" => f15, "F16" => f16, "F17" => f17, "F18" => f18,
-        "F19" => f19, "F20" => f20, "F21" => f21,
+        "F19" => f19, "F20" => f20, "F21" => f21, "F22" => f22,
     };
     let mut xobjects = Dictionary::new();
     for (i, form) in forms.iter().enumerate() {
@@ -1423,8 +1430,8 @@ fn a_mark_over_the_lower_glyphs_of_a_span_whose_packed_cmap_program_writes_top_t
 
 #[test]
 fn a_mark_over_a_span_of_a_font_encoded_by_a_cmap_name_of_its_own_takes_it() {
-    // `TestCustom-V` is none of Adobe's CMaps, so a viewer may draw the
-    // digits left to right from x 300: the mark holds the last three
+    // A viewer may draw a font whose CMap name ends in `V` left to right,
+    // the digits from x 300: the mark holds the last three
     // (lawkitt/pdf-inspector#36, privacy re-read of 495c1f8, P2-3).
     let pdf = pdf(
         "BT /F21 12 Tf 0 g 300 700 Td /Span << /ActualText (4321) >> BDC \
@@ -1492,5 +1499,43 @@ fn a_tight_mark_under_a_span_of_a_font_with_a_matrix_of_its_own_takes_it() {
     );
     let (md, hidden) = read(&pdf);
     assert_left_out(&md, &["4321"]);
+    assert_eq!(hidden, 1, "{md}");
+}
+
+#[test]
+fn a_mark_over_a_span_of_an_identity_v_font_laid_out_left_to_right_takes_it() {
+    // A viewer may draw an `Identity-V` font left to right, as `main`
+    // laid it out: the mark over glyphs 2–4 along x takes the span
+    // (lawkitt/pdf-inspector#36, privacy re-read of d31932b, P1).
+    let pdf = pdf(
+        "BT /F10 12 Tf 0 g 300 700 Td /Span << /ActualText (4321) >> BDC \
+         <0001000200030004> Tj EMC ET",
+        &[],
+        vec![redact([311.0, 690.0, 349.0, 712.0])],
+    );
+    let (md, hidden) = read(&pdf);
+    assert_left_out(&md, &["4321"]);
+    assert_eq!(hidden, 1, "{md}");
+}
+
+#[test]
+fn a_tight_mark_over_the_last_digits_of_a_run_of_an_identity_v_font_takes_them() {
+    // `/F22` is the `/F19` font under `Identity-V`: a plain run is laid
+    // out left to right by its own widths, as `main` laid it out, so the
+    // mark over `34` holds half of `1234`'s box and takes the word
+    // (lawkitt/pdf-inspector#36, privacy re-read of d31932b, P1).
+    let y = 600.0;
+    let x = LEFT + 7.0 * 12.0 + 4.0 * 6.0;
+    let pdf = pdf(
+        &format!(
+            "BT /F22 12 Tf 0 g {LEFT} {y} Td \
+             <00410041004100410041004100410020003100320033 0034> Tj ET"
+        ),
+        &[],
+        vec![redact([x - 6.0, y - 3.0, x + 6.0, y + 12.0])],
+    );
+    let (md, hidden) = read(&pdf);
+    assert!(md.contains("AAAAAAA"), "the run went:\n{md}");
+    assert_left_out(&md, &["1", "2", "3", "4"]);
     assert_eq!(hidden, 1, "{md}");
 }

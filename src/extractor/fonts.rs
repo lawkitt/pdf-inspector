@@ -775,8 +775,7 @@ pub(crate) fn parse_type0_widths(
             250
         });
 
-    let vertical = writing_mode(doc, font_dict)
-        .map(|horizontal_too| vertical_metrics(doc, cid_font_dict, horizontal_too));
+    let vertical = may_write_down(doc, font_dict).then(|| vertical_metrics(doc, cid_font_dict));
 
     Some(FontWidthInfo {
         widths,
@@ -788,15 +787,16 @@ pub(crate) fn parse_type0_widths(
     })
 }
 
-/// How a Type0 font is written, as a viewer takes it from its CMap
-/// (lawkitt/pdf-inspector#36): `None` left to right; `Some(false)` top to
-/// bottom only, its encoding one of Adobe's predefined vertical CMaps
-/// ([`ADOBE_VERTICAL_CMAPS`]); `Some(true)` either way, in doubt: another
-/// name ending in `V`, an embedded CMap whose `/WMode` (in its dictionary
-/// or its program) is not 0, which uses a CMap whose name ends in `V`, or
-/// which cannot be read, or a font dictionary with a `/WMode` other than
-/// 0, a key no viewer reads.
-fn writing_mode(doc: &Document, font_dict: &lopdf::Dictionary) -> Option<bool> {
+/// Whether a Type0 font may be written top to bottom, as a viewer takes it
+/// from its CMap (lawkitt/pdf-inspector#36): its encoding is a name ending
+/// in `V` (`Identity-V`, one of Adobe's other `-V` CMaps, or any other),
+/// or an embedded CMap whose `/WMode` (in its dictionary or its program)
+/// is not 0, which uses a CMap whose name ends in `V`, or which cannot be
+/// read; or its font dictionary has a `/WMode` other than 0, a key no
+/// viewer reads. Such a font is judged both ways, down the page and left
+/// to right: `main` read `/WMode` from the font dictionary alone and laid
+/// an `Identity-V` font out left to right, and a rule may not be looser.
+fn may_write_down(doc: &Document, font_dict: &lopdf::Dictionary) -> bool {
     let resolve = |o: &Object| match o {
         Object::Reference(r) => doc.get_object(*r).ok().cloned(),
         other => Some(other.clone()),
@@ -808,11 +808,8 @@ fn writing_mode(doc: &Document, font_dict: &lopdf::Dictionary) -> Option<bool> {
             .and_then(|o| get_number(&o))
             .is_some_and(|mode| mode != 0.0)
     };
-    let in_doubt = vertical_mode(font_dict)
+    vertical_mode(font_dict)
         || match font_dict.get(b"Encoding").ok().and_then(resolve) {
-            Some(Object::Name(name)) if ADOBE_VERTICAL_CMAPS.contains(&name.as_slice()) => {
-                return Some(false)
-            }
             Some(Object::Name(name)) => name.ends_with(b"V"),
             Some(Object::Stream(cmap)) => {
                 vertical_mode(&cmap.dict)
@@ -827,47 +824,8 @@ fn writing_mode(doc: &Document, font_dict: &lopdf::Dictionary) -> Option<bool> {
                     || cmap_program(&cmap).is_none_or(|program| cmap_writes_down(&program))
             }
             _ => false,
-        };
-    in_doubt.then_some(true)
+        }
 }
-
-/// Adobe's predefined CMaps written top to bottom (ISO 32000-1, Table 118):
-/// a font encoded by one of these names is drawn down the page alone.
-const ADOBE_VERTICAL_CMAPS: &[&[u8]] = &[
-    b"Identity-V",
-    // Chinese (simplified)
-    b"GB-EUC-V",
-    b"GBpc-EUC-V",
-    b"GBK-EUC-V",
-    b"GBKp-EUC-V",
-    b"GBK2K-V",
-    b"UniGB-UCS2-V",
-    b"UniGB-UTF16-V",
-    // Chinese (traditional)
-    b"B5pc-V",
-    b"HKscs-B5-V",
-    b"ETen-B5-V",
-    b"ETenms-B5-V",
-    b"CNS-EUC-V",
-    b"UniCNS-UCS2-V",
-    b"UniCNS-UTF16-V",
-    // Japanese
-    b"90ms-RKSJ-V",
-    b"90msp-RKSJ-V",
-    b"Add-RKSJ-V",
-    b"EUC-V",
-    b"Ext-RKSJ-V",
-    b"V",
-    b"UniJIS-UCS2-V",
-    b"UniJIS-UCS2-HW-V",
-    b"UniJIS-UTF16-V",
-    // Korean
-    b"KSC-EUC-V",
-    b"KSCms-UHC-V",
-    b"KSCms-UHC-HW-V",
-    b"UniKS-UCS2-V",
-    b"UniKS-UTF16-V",
-];
 
 /// The bytes of an embedded CMap, decoded, or `None` when they cannot be.
 fn cmap_program(cmap: &lopdf::Stream) -> Option<Vec<u8>> {
@@ -879,67 +837,96 @@ fn cmap_program(cmap: &lopdf::Stream) -> Option<Vec<u8>> {
 }
 
 /// Whether a CMap program sets a `/WMode` other than 0 (or one it does not
-/// give as a number), or uses a CMap whose name ends in `V`. The program
-/// is read as PostScript tokens: a name starts at its `/`, and comments
-/// (`%` to the end of the line) and the delimiters `[ ] < > ( ) { }` end
-/// a token, as white space does.
+/// give as a number, or none at all), or uses a CMap whose name ends in
+/// `V`, or is broken: a string in it never ends, so what it says cannot be
+/// told. The program is read as PostScript tokens (see
+/// [`postscript_tokens`]).
 fn cmap_writes_down(program: &[u8]) -> bool {
-    let tokens = postscript_tokens(program);
-    tokens.windows(2).any(|pair| {
-        let (first, second) = (pair[0], pair[1]);
+    let Some(tokens) = postscript_tokens(program) else {
+        return true;
+    };
+    (0..tokens.len()).any(|at| {
+        let (first, second) = (tokens[at], tokens.get(at + 1).copied());
         (first == b"/WMode"
-            && std::str::from_utf8(second)
-                .ok()
+            && second
+                .and_then(|mode| std::str::from_utf8(mode).ok())
                 .and_then(|mode| mode.parse::<f32>().ok())
                 .is_none_or(|mode| mode != 0.0))
-            || (second == b"usecmap" && first.ends_with(b"V"))
+            || (second == Some(b"usecmap") && first.ends_with(b"V"))
     })
 }
 
 /// The tokens of a PostScript program: runs of regular characters, a name
-/// keeping its leading `/`, with white space, comments and the delimiters
-/// `[ ] < > ( ) { }` left out.
-fn postscript_tokens(program: &[u8]) -> Vec<&[u8]> {
+/// keeping its leading `/`. White space, the delimiters `[ ] < > { }` and
+/// comments (`%` to the end of the line) end a token and are left out. A
+/// string, `(` to its balancing `)` with `\` escaping the byte after it, is
+/// one token of its own, `(` and `)` included, so a `%` or a `/` inside it
+/// starts nothing. `None` when a string never ends.
+fn postscript_tokens(program: &[u8]) -> Option<Vec<&[u8]>> {
     let mut tokens = Vec::new();
     let mut start: Option<usize> = None;
-    let mut comment = false;
-    for (at, &byte) in program.iter().enumerate() {
-        if comment {
-            comment = !matches!(byte, b'\n' | b'\r' | b'\x0c');
-            continue;
-        }
-        let delimiter = matches!(
-            byte,
-            b'%' | b'/' | b'[' | b']' | b'<' | b'>' | b'(' | b')' | b'{' | b'}'
-        );
-        if delimiter || byte.is_ascii_whitespace() || byte == 0 {
+    let mut at = 0;
+    while at < program.len() {
+        let byte = program[at];
+        let regular = !(byte.is_ascii_whitespace()
+            || byte == 0
+            || matches!(
+                byte,
+                b'%' | b'/' | b'[' | b']' | b'<' | b'>' | b'(' | b')' | b'{' | b'}'
+            ));
+        if !regular {
             if let Some(from) = start.take() {
                 tokens.push(&program[from..at]);
             }
         }
         match byte {
-            b'%' => comment = true,
+            b'%' => {
+                while at < program.len() && !matches!(program[at], b'\n' | b'\r' | b'\x0c') {
+                    at += 1;
+                }
+                continue;
+            }
+            b'(' => {
+                let from = at;
+                let mut depth = 0usize;
+                while at < program.len() {
+                    match program[at] {
+                        b'\\' => at += 1,
+                        b'(' => depth += 1,
+                        b')' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                    at += 1;
+                }
+                if at >= program.len() {
+                    return None;
+                }
+                at += 1;
+                tokens.push(&program[from..at]);
+                continue;
+            }
             b'/' => start = Some(at),
-            _ if delimiter || byte.is_ascii_whitespace() || byte == 0 => {}
-            _ => {
+            _ if regular => {
                 start.get_or_insert(at);
             }
+            _ => {}
         }
+        at += 1;
     }
     if let Some(from) = start {
         tokens.push(&program[from..]);
     }
-    tokens
+    Some(tokens)
 }
 
 /// The advances down the page of a CID font that may be written top to
-/// bottom, from its `/DW2` (`[880 -1000]` by default) and `/W2`; drawn
-/// left to right as well when `horizontal_too`.
-fn vertical_metrics(
-    doc: &Document,
-    cid_font: &lopdf::Dictionary,
-    horizontal_too: bool,
-) -> VerticalMetrics {
+/// bottom, from its `/DW2` (`[880 -1000]` by default) and `/W2`.
+fn vertical_metrics(doc: &Document, cid_font: &lopdf::Dictionary) -> VerticalMetrics {
     let array = |key: &[u8]| {
         cid_font
             .get(key)
@@ -991,7 +978,6 @@ fn vertical_metrics(
     VerticalMetrics {
         default_advance,
         advances,
-        horizontal_too,
     }
 }
 
@@ -3734,6 +3720,46 @@ fn text_score(text: &str) -> TextScore {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_cmap_program_with_a_percent_sign_in_a_string_still_writes_down() {
+        // `%` in a string starts no comment (lawkitt/pdf-inspector#36).
+        assert!(cmap_writes_down(b"/CMapName (a%b) def /WMode 1 def"));
+        assert!(cmap_writes_down(b"/Note (a (nested) %b) def/WMode 1 def"));
+        assert!(cmap_writes_down(b"/Note (a\\) %b) def /WMode 1 def"));
+    }
+
+    #[test]
+    fn a_cmap_program_with_a_percent_sign_in_a_comment_still_hides_what_follows() {
+        assert!(!cmap_writes_down(b"/CMapType 1 def % /WMode 1 def\n"));
+        assert!(cmap_writes_down(b"/CMapType 1 def/WMode%the mode\n1 def"));
+    }
+
+    #[test]
+    fn a_cmap_program_with_an_unterminated_string_is_in_doubt() {
+        // A string that never ends breaks the program: what it says of
+        // its writing mode cannot be told, so it may write down.
+        assert!(cmap_writes_down(b"/CMapName (open /WMode 0 def"));
+        assert!(cmap_writes_down(b"/CMapName (open\\"));
+        assert!(cmap_writes_down(b"/CMapName ((a) def /WMode 0 def"));
+        assert!(cmap_writes_down(b"/WMode 0 def /CMapName (open"));
+    }
+
+    #[test]
+    fn a_cmap_program_of_binary_bytes_and_nuls_is_read_as_tokens() {
+        assert!(cmap_writes_down(b"\x00\xff\x80/WMode\x001\x00def\xfe"));
+        assert!(!cmap_writes_down(b"\x00\xff\x80/WMode\x000\x00def\xfe"));
+        assert!(!cmap_writes_down(&[
+            0u8, 0xff, b'(', b'\\', 0x80, b')', b')', 0x00
+        ]));
+    }
+
+    #[test]
+    fn a_cmap_program_ending_in_wmode_writes_down() {
+        // `/WMode` with no value after it is no number: in doubt.
+        assert!(cmap_writes_down(b"/CMapType 1 def /WMode"));
+        assert!(!cmap_writes_down(b"/WMode 0 def"));
+    }
 
     #[test]
     fn encoding_dictionary_with_a_base_encoding_and_no_differences_is_read() {
