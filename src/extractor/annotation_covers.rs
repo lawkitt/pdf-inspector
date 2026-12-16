@@ -1022,12 +1022,27 @@ fn glyph_along(frame: &Frame, glyph: &GlyphBox) -> [f32; 2] {
 /// first), across its own baseline. A glyph with no em to stand by is
 /// held when `cover` touches its page box.
 fn holds_glyph(frame: &Frame, cover: [f32; 4], glyph: &GlyphBox) -> bool {
-    if frame.is_page() && glyph.baseline[0][1] == glyph.baseline[1][1] {
-        let base = glyph.baseline[0][1];
-        let below = 0.25 * glyph.em;
-        let turned_over = [glyph.left, base - glyph.em, glyph.right, base + below];
+    let [a, b] = glyph.baseline;
+    // Along x: it moved along x, or, moving nowhere, stands up or down.
+    let along_x = a[1] == b[1] && (a[0] != b[0] || glyph.up[0] == 0.0);
+    if frame.is_page() && along_x {
+        let base = a[1];
+        let turned_over = [
+            glyph.left,
+            base - glyph.em,
+            glyph.right,
+            base + 0.25 * glyph.em,
+        ];
+        // The turned-over box is a sum of f32s: a hair of slack, as for
+        // a turned stretch.
+        let [left, bottom, right, top] = turned_over;
+        let area = f64::from(right - left) * f64::from(top - bottom);
+        let held = right > left
+            && f64::from(overlap(cover, turned_over))
+                >= f64::from(WORD_FRACTION) * (1.0 - TURNED_SLACK) * area;
         return holds(cover, [glyph.left, glyph.bottom, glyph.right, glyph.top])
-            || holds(cover, turned_over);
+            || held
+            || (right <= left && holds(cover, turned_over));
     }
     let Some(own) = Frame::of_glyph(glyph) else {
         let [a0, b0, a1, b1] = cover;
