@@ -71,7 +71,10 @@ fn width(text: &str, tc: f32) -> f32 {
 /// either way, `/F20` the `/F17` font with the program's `/WMode` packed
 /// between a name and a comment, `/F21` the `/F3` font encoded by a
 /// CMap named `TestCustom-V`, none of Adobe's, `/F22` the `/F19` font's
-/// descendant under `Identity-V`, the forms
+/// descendant under `Identity-V`, `/F23` the `/F10` font with an embedded
+/// CMap whose dictionary gives its `/WMode` as a name, `/G#FE` and
+/// `/K#FF` the `/F12` font and `/G#FF` and `/K#FE` the `/F1` font, `/H#FE`
+/// the `/F1` font and `/H#FF` the `/F5` font, the forms
 /// `/X1`, … showing `forms`, and `marks` as the page's annotations.
 fn pdf(content: &str, forms: &[&str], marks: Vec<Dictionary>) -> Vec<u8> {
     let mut doc = Document::with_version("1.7");
@@ -335,12 +338,47 @@ endcmap CMapName currentdict /CMap defineresource pop end end"
         "DescendantFonts" => vec![wide_cid.into()],
         "ToUnicode" => to_unicode,
     });
-    let fonts = dictionary! {
+    let named_cmap = doc.add_object(Stream::new(
+        dictionary! {
+            "Type" => "CMap", "CMapName" => "TestNamedMode", "WMode" => "Vertical",
+            "CIDSystemInfo" => dictionary! {
+                "Registry" => Object::string_literal("Adobe"),
+                "Ordering" => Object::string_literal("Identity"),
+                "Supplement" => 0,
+            },
+        },
+        b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap 
+/CMapName /TestNamedMode def /CMapType 1 def 
+1 begincodespacerange <0000> <FFFF> endcodespacerange 
+1 begincidrange <0000> <FFFF> 0 endcidrange 
+endcmap CMapName currentdict /CMap defineresource pop end end"
+            .to_vec(),
+    ));
+    let f23 = doc.add_object(dictionary! {
+        "Type" => "Font", "Subtype" => "Type0", "BaseFont" => "TestCID",
+        "Encoding" => named_cmap,
+        "DescendantFonts" => vec![vertical_cid.into()],
+        "ToUnicode" => to_unicode,
+    });
+    let mut fonts = dictionary! {
         "F1" => f1, "F2" => f2, "F3" => f3, "F4" => f4, "F5" => f5, "F6" => f6,
         "F7" => f7, "F8" => f8, "F9" => f9, "F10" => f10, "F11" => f11, "F12" => f12,
         "F13" => f13, "F14" => f14, "F15" => f15, "F16" => f16, "F17" => f17, "F18" => f18,
         "F19" => f19, "F20" => f20, "F21" => f21, "F22" => f22,
+        "F23" => f23,
     };
+    // Names whose bytes are no UTF-8, pairs that read the same once
+    // decoded: `/G#FE` and `/G#FF`, `/K#FE` and `/K#FF`, `/H#FE` and `/H#FF`.
+    for (name, font) in [
+        (b"G\xfe", f12),
+        (b"G\xff", f1),
+        (b"K\xfe", f1),
+        (b"K\xff", f12),
+        (b"H\xfe", f1),
+        (b"H\xff", f5),
+    ] {
+        fonts.set(name.to_vec(), font);
+    }
     let mut xobjects = Dictionary::new();
     for (i, form) in forms.iter().enumerate() {
         let form_id = doc.add_object(Stream::new(
@@ -1537,5 +1575,65 @@ fn a_tight_mark_over_the_last_digits_of_a_run_of_an_identity_v_font_takes_them()
     let (md, hidden) = read(&pdf);
     assert!(md.contains("AAAAAAA"), "the run went:\n{md}");
     assert_left_out(&md, &["1", "2", "3", "4"]);
+    assert_eq!(hidden, 1, "{md}");
+}
+
+#[test]
+fn a_tight_mark_under_a_span_of_a_font_named_as_an_upright_one_reads_takes_it() {
+    // `/G#FE` (the `/F12` font, its program turning the glyphs over) and
+    // `/G#FF` (the upright `/F1` font) read the same once decoded, and
+    // `/K#FF` and `/K#FE` the same the other way round: the turned glyphs
+    // under the baseline are judged there, whichever name comes first
+    // (lawkitt/pdf-inspector#36, privacy re-read of 1e657f0, P1, probe C).
+    let y = 300.0;
+    let length = 4.0 * 7.2;
+    for font in ["G#FE", "K#FF"] {
+        let pdf = pdf(
+            &format!(
+                "BT /{font} 12 Tf 0 g {LEFT} {y} Td /Span << /ActualText (4321) >> BDC \
+                 (4321) Tj EMC ET"
+            ),
+            &[],
+            vec![redact([LEFT, y - 12.0, LEFT + length, y])],
+        );
+        let (md, hidden) = read(&pdf);
+        assert_left_out(&md, &["4321"]);
+        assert_eq!(hidden, 1, "/{font}: {md}");
+    }
+}
+
+#[test]
+fn a_mark_over_a_span_of_an_upright_font_named_as_a_turned_over_one_reads_takes_it() {
+    // `/H#FE` (the upright `/F1` font) and `/H#FF` (the `/F5` Type3 font,
+    // whose matrix turns its glyphs over) read the same once decoded: the
+    // upright glyphs over the baseline are judged there too
+    // (lawkitt/pdf-inspector#36, privacy re-read of 1e657f0, P1, probe D).
+    let y = 300.0;
+    let pdf = pdf(
+        &format!(
+            "BT /H#FE 12 Tf 0 g {LEFT} {y} Td /Span << /ActualText (4321) >> BDC \
+             (4321) Tj EMC ET"
+        ),
+        &[],
+        vec![redact([LEFT, y, LEFT + width("4321", 0.0), y + 12.0])],
+    );
+    let (md, hidden) = read(&pdf);
+    assert_left_out(&md, &["4321"]);
+    assert_eq!(hidden, 1, "{md}");
+}
+
+#[test]
+fn a_mark_over_the_lower_glyphs_of_a_span_whose_cmap_names_its_writing_mode_takes_it() {
+    // The embedded CMap's dictionary gives `/WMode` as a name, no number:
+    // in doubt, the digits are judged down the page too
+    // (lawkitt/pdf-inspector#36, privacy re-read of 1e657f0, P3).
+    let pdf = pdf(
+        "BT /F23 12 Tf 0 g 300 700 Td /Span << /ActualText (4321) >> BDC \
+         <0001000200030004> Tj EMC ET",
+        &[],
+        vec![redact(LOWER_GLYPHS)],
+    );
+    let (md, hidden) = read(&pdf);
+    assert_left_out(&md, &["4321"]);
     assert_eq!(hidden, 1, "{md}");
 }
