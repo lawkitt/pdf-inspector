@@ -775,8 +775,8 @@ pub(crate) fn parse_type0_widths(
             250
         });
 
-    let vertical =
-        writes_top_to_bottom(doc, font_dict).then(|| vertical_metrics(doc, cid_font_dict));
+    let vertical = writing_mode(doc, font_dict)
+        .map(|horizontal_too| vertical_metrics(doc, cid_font_dict, horizontal_too));
 
     Some(FontWidthInfo {
         widths,
@@ -788,10 +788,14 @@ pub(crate) fn parse_type0_widths(
     })
 }
 
-/// Whether a Type0 font is written top to bottom: a `/WMode 1` on it, an
-/// encoding whose name ends in `-V` (`Identity-V`, `UniJIS-UCS2-V`), or an
-/// embedded CMap with `/WMode 1` (lawkitt/pdf-inspector#36).
-fn writes_top_to_bottom(doc: &Document, font_dict: &lopdf::Dictionary) -> bool {
+/// How a Type0 font is written, as a viewer takes it from its CMap
+/// (lawkitt/pdf-inspector#36): `None` left to right; `Some(false)` top to
+/// bottom only, its encoding a CMap name ending in `-V` (`Identity-V`,
+/// `UniJIS-UCS2-V`); `Some(true)` either way, in doubt: an embedded CMap
+/// whose `/WMode` (in its dictionary or its program) is not 0, which uses
+/// a `-V` CMap, or which cannot be read, or a font dictionary with a
+/// `/WMode` other than 0, a key no viewer reads.
+fn writing_mode(doc: &Document, font_dict: &lopdf::Dictionary) -> Option<bool> {
     let resolve = |o: &Object| match o {
         Object::Reference(r) => doc.get_object(*r).ok().cloned(),
         other => Some(other.clone()),
@@ -803,17 +807,60 @@ fn writes_top_to_bottom(doc: &Document, font_dict: &lopdf::Dictionary) -> bool {
             .and_then(|o| get_number(&o))
             .is_some_and(|mode| mode != 0.0)
     };
-    vertical_mode(font_dict)
-        || match font_dict.get(b"Encoding").ok().and_then(resolve) {
-            Some(Object::Name(name)) => name.ends_with(b"-V"),
-            Some(Object::Stream(cmap)) => vertical_mode(&cmap.dict),
-            _ => false,
-        }
+    let in_doubt =
+        vertical_mode(font_dict)
+            || match font_dict.get(b"Encoding").ok().and_then(resolve) {
+                Some(Object::Name(name)) if name.ends_with(b"-V") => return Some(false),
+                Some(Object::Stream(cmap)) => vertical_mode(&cmap.dict)
+                    || cmap
+                        .dict
+                        .get(b"UseCMap")
+                        .ok()
+                        .and_then(resolve)
+                        .is_some_and(
+                            |used| !matches!(used, Object::Name(name) if !name.ends_with(b"-V")),
+                        )
+                    || cmap_program(&cmap).is_none_or(|program| cmap_writes_down(&program)),
+                _ => false,
+            };
+    in_doubt.then_some(true)
 }
 
-/// The advances down the page of a CID font written top to bottom, from
-/// its `/DW2` (`[880 -1000]` by default) and `/W2`.
-fn vertical_metrics(doc: &Document, cid_font: &lopdf::Dictionary) -> VerticalMetrics {
+/// The bytes of an embedded CMap, decoded, or `None` when they cannot be.
+fn cmap_program(cmap: &lopdf::Stream) -> Option<Vec<u8>> {
+    if cmap.dict.get(b"Filter").is_err() {
+        return Some(cmap.content.clone());
+    }
+    cmap.decompressed_content_with_limit(crate::MAX_STREAM_DECOMPRESSED_BYTES)
+        .ok()
+}
+
+/// Whether a CMap program sets a `/WMode` other than 0 (or one it does not
+/// give as a number), or uses a CMap whose name ends in `-V`.
+fn cmap_writes_down(program: &[u8]) -> bool {
+    let tokens: Vec<&[u8]> = program
+        .split(|byte| byte.is_ascii_whitespace())
+        .filter(|token| !token.is_empty())
+        .collect();
+    tokens.windows(2).any(|pair| {
+        let (first, second) = (pair[0], pair[1]);
+        (first == b"/WMode"
+            && std::str::from_utf8(second)
+                .ok()
+                .and_then(|mode| mode.parse::<f32>().ok())
+                .is_none_or(|mode| mode != 0.0))
+            || (second == b"usecmap" && first.ends_with(b"-V"))
+    })
+}
+
+/// The advances down the page of a CID font that may be written top to
+/// bottom, from its `/DW2` (`[880 -1000]` by default) and `/W2`; drawn
+/// left to right as well when `horizontal_too`.
+fn vertical_metrics(
+    doc: &Document,
+    cid_font: &lopdf::Dictionary,
+    horizontal_too: bool,
+) -> VerticalMetrics {
     let array = |key: &[u8]| {
         cid_font
             .get(key)
@@ -865,6 +912,7 @@ fn vertical_metrics(doc: &Document, cid_font: &lopdf::Dictionary) -> VerticalMet
     VerticalMetrics {
         default_advance,
         advances,
+        horizontal_too,
     }
 }
 
