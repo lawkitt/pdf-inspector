@@ -776,3 +776,41 @@ fn a_mark_over_exactly_half_of_an_upside_down_glyph_takes_its_span() {
     assert!(md.contains("Half:1"), "under half took it:\n{md}");
     assert_eq!(hidden, 0, "{md}");
 }
+
+#[test]
+fn a_tight_mark_over_a_span_of_a_type3_font_far_from_its_matrix_takes_it() {
+    // `120 Tf` of a font whose glyphs stand a tenth of an em high: the
+    // digits stand 12 points high and 7.2 across, under the mark.
+    let y = 300.0;
+    let length = 4.0 * TYPE3_ADVANCE as f32 * 0.12;
+    let pdf = pdf(
+        &format!(
+            "BT /F4 120 Tf 0 g {LEFT} {y} Td /Span << /ActualText (5678) >> BDC \
+             (5678) Tj EMC ET"
+        ),
+        &[],
+        vec![redact([LEFT - 1.0, y - 1.0, LEFT + length + 1.0, y + 13.0])],
+    );
+    let (md, hidden) = read(&pdf);
+    assert_left_out(&md, &["5678"]);
+    assert_eq!(hidden, 1, "{md}");
+}
+
+#[test]
+fn a_mark_over_the_line_under_an_actual_text_span_leaves_the_span() {
+    // The span stands over its baseline at y 600; the mark lies over the
+    // next line, 14 points down, and reaches 2 points into the span's box.
+    let y = 600.0;
+    let pdf = pdf(
+        &format!(
+            "BT /F1 12 Tf 0 g {LEFT} {y} Td /Span << /ActualText (Account:1234) >> BDC \
+             (Account:1234) Tj EMC 0 -14 Td (Under) Tj ET"
+        ),
+        &[],
+        vec![redact(over(LEFT, LEFT + width("Under", 0.0), y - 14.0))],
+    );
+    let (md, hidden) = read(&pdf);
+    assert!(md.contains("Account:1234"), "the span went:\n{md}");
+    assert_left_out(&md, &["Under"]);
+    assert_eq!(hidden, 1, "{md}");
+}

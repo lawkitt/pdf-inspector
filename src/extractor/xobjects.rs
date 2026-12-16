@@ -1,7 +1,7 @@
 //! Form XObject and image XObject extraction.
 
 use super::fonts::{font_style, FontStyle};
-use super::glyph_boxes::{append_glyphs, GlyphBox, GlyphPen, ItemGlyphs};
+use super::glyph_boxes::{append_glyphs, GlyphBox, GlyphPen, GlyphStand, ItemGlyphs};
 use super::hidden_paint::{PaintLog, ShownRun};
 use super::invisible::{blank_show, InvisibleText};
 use super::text_paint::{PaintResources, TextPaint};
@@ -1021,8 +1021,12 @@ fn extract_form_xobject_text_inner(
                                     GlyphPen::new(
                                         font,
                                         current_font_size,
-                                        char_spacing,
-                                        word_spacing,
+                                        GlyphStand::of(
+                                            &current_font,
+                                            &type3_scales,
+                                            &type3_y_flips,
+                                        ),
+                                        [char_spacing, word_spacing],
                                         &combined,
                                         horizontal_scale,
                                     )
@@ -1449,8 +1453,12 @@ fn extract_form_xobject_text_inner(
                                             GlyphPen::new(
                                                 font,
                                                 current_font_size,
-                                                char_spacing,
-                                                word_spacing,
+                                                GlyphStand::of(
+                                                    &current_font,
+                                                    &type3_scales,
+                                                    &type3_y_flips,
+                                                ),
+                                                [char_spacing, word_spacing],
                                                 &glyph_origin,
                                                 horizontal_scale,
                                             )

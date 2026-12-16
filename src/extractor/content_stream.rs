@@ -23,7 +23,7 @@ use super::geometry::{
     advanced_tm, estimated_advance_for_glyphs, estimated_advance_ts, normalize_degrees,
     reading_direction, rise_adjusted, scaled_run_geometry, PageRotation, RunGeometry,
 };
-use super::glyph_boxes::{record_span_show, GlyphBox, GlyphPen, ItemGlyphs};
+use super::glyph_boxes::{record_span_show, GlyphBox, GlyphPen, GlyphStand, ItemGlyphs};
 use super::hidden_paint::{drop_hidden_runs, HiddenText, PaintLog, ShownRun, SpanRuns};
 use super::invisible::{blank_show, InvisibleText};
 use super::text_paint::{PaintResources, TextPaint};
@@ -1318,7 +1318,14 @@ pub(crate) fn extract_page_text_items_with_options(
                                     raw,
                                     glyph_count,
                                     w_ts_opt.unwrap_or(estimate_ts),
-                                    current_font_size,
+                                    (
+                                        current_font_size,
+                                        GlyphStand::of(
+                                            &current_font,
+                                            &type3_scales,
+                                            &type3_y_flips,
+                                        ),
+                                    ),
                                     [char_spacing, word_spacing],
                                     &combined,
                                     horizontal_scale,
@@ -1439,8 +1446,12 @@ pub(crate) fn extract_page_text_items_with_options(
                                     GlyphPen::new(
                                         font,
                                         current_font_size,
-                                        char_spacing,
-                                        word_spacing,
+                                        GlyphStand::of(
+                                            &current_font,
+                                            &type3_scales,
+                                            &type3_y_flips,
+                                        ),
+                                        [char_spacing, word_spacing],
                                         &combined,
                                         horizontal_scale,
                                     )
@@ -1861,7 +1872,14 @@ pub(crate) fn extract_page_text_items_with_options(
                                             font_info
                                                 .map(|_| total_width_ts - element_start_width_ts)
                                                 .unwrap_or(element_estimate_ts),
-                                            current_font_size,
+                                            (
+                                                current_font_size,
+                                                GlyphStand::of(
+                                                    &current_font,
+                                                    &type3_scales,
+                                                    &type3_y_flips,
+                                                ),
+                                            ),
                                             [char_spacing, word_spacing],
                                             &combined,
                                             horizontal_scale,
@@ -1954,8 +1972,12 @@ pub(crate) fn extract_page_text_items_with_options(
                                             GlyphPen::new(
                                                 font,
                                                 current_font_size,
-                                                char_spacing,
-                                                word_spacing,
+                                                GlyphStand::of(
+                                                    &current_font,
+                                                    &type3_scales,
+                                                    &type3_y_flips,
+                                                ),
+                                                [char_spacing, word_spacing],
                                                 &glyph_origin,
                                                 horizontal_scale,
                                             )
@@ -2311,7 +2333,10 @@ pub(crate) fn extract_page_text_items_with_options(
                             raw,
                             glyph_count,
                             w_ts_opt.unwrap_or(estimate_ts),
-                            current_font_size,
+                            (
+                                current_font_size,
+                                GlyphStand::of(&current_font, &type3_scales, &type3_y_flips),
+                            ),
                             [char_spacing, word_spacing],
                             &combined,
                             horizontal_scale,
@@ -2407,8 +2432,12 @@ pub(crate) fn extract_page_text_items_with_options(
                                     GlyphPen::new(
                                         font,
                                         current_font_size,
-                                        char_spacing,
-                                        word_spacing,
+                                        GlyphStand::of(
+                                            &current_font,
+                                            &type3_scales,
+                                            &type3_y_flips,
+                                        ),
+                                        [char_spacing, word_spacing],
                                         &combined,
                                         horizontal_scale,
                                     )

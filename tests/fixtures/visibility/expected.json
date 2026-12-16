@@ -606,6 +606,29 @@
         }
       ],
       "title": "Marks over runs set at an angle"
+    },
+    {
+      "cases": "6",
+      "file": "cover_type3_scale.pdf",
+      "pages": [
+        {
+          "hidden_stretches": 1,
+          "in": [
+            "typethreetaila",
+            "locker",
+            "2468",
+            "typethreetailb"
+          ],
+          "invisible_stretches": 0,
+          "needs_ocr": false,
+          "out": [
+            "badge",
+            "5678"
+          ],
+          "page": 1
+        }
+      ],
+      "title": "A mark over an ActualText span in a scaled Type3 font"
     }
   ],
   "generator": "examples/annotation_cover_fixtures.rs"
