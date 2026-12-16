@@ -91,9 +91,10 @@ pub(crate) struct GlyphStand {
     /// baseline, on the side the text matrix and size say: a font
     /// `fonts::build_upright_fonts` keeps, with no embedded program. Not
     /// so for an embedded program (its own `/FontMatrix` may turn its
-    /// glyphs over, its outlines may lie under the baseline), a vertical
-    /// font, a `/FontBBox` whose top is at most a quarter em, or a Type3
-    /// font (lawkitt/pdf-inspector#36).
+    /// glyphs over, its outlines may lie under the baseline), a font with a
+    /// `/FontMatrix` of its own, a vertical font, a descriptor or
+    /// `/FontBBox` that cannot be read, a `/FontBBox` whose top is at most a
+    /// quarter em, or a Type3 font (lawkitt/pdf-inspector#36).
     pub(crate) upright: bool,
 }
 
@@ -284,7 +285,7 @@ impl<'a> GlyphPen<'a> {
         combined: &[f32; 6],
         horizontal_scale: f32,
     ) -> Option<Self> {
-        (font.wmode == 0).then_some(GlyphPen {
+        font.vertical.is_none().then_some(GlyphPen {
             font,
             size,
             char_spacing,
@@ -342,10 +343,11 @@ impl<'a> GlyphPen<'a> {
 }
 
 /// Append the boxes of the `codes` glyphs `raw` paints under an ActualText
-/// span, each in `paint`: measured when `font` has width metrics and is
-/// written left to right, else an equal share of `advance_ts`, the show's
-/// estimated advance (see [`estimate_glyphs`]). `spacing` is `Tc` and `Tw`;
-/// the glyphs stand at `size` as `stand` says.
+/// span, each in `paint`: measured when `font` has width metrics, down the
+/// page when it is written top to bottom (see [`vertical_glyphs`]), else an
+/// equal share of `advance_ts`, the show's estimated advance (see
+/// [`estimate_glyphs`]). `spacing` is `Tc` and `Tw`; the glyphs stand at
+/// `size` as `stand` says.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn record_span_show(
     font: Option<&FontWidthInfo>,
@@ -359,6 +361,10 @@ pub(crate) fn record_span_show(
     paint: RunPaint,
     out: &mut Vec<GlyphBox>,
 ) {
+    if let Some(font) = font.filter(|font| font.vertical.is_some()) {
+        let line = ((size, stand), combined, horizontal_scale, paint);
+        return vertical_glyphs(font, raw, line, spacing[0], out);
+    }
     match font
         .and_then(|font| GlyphPen::new(font, size, stand, spacing, combined, horizontal_scale))
     {
@@ -375,8 +381,67 @@ pub(crate) fn record_span_show(
     }
 }
 
+/// Append the boxes of the glyphs `raw` shows in `font`, written top to
+/// bottom, at `size` through `combined` and `horizontal_scale`, carrying
+/// `paint`: the pen steps down the page by each glyph's advance (`/W2`,
+/// `/DW2`) less `char_spacing`, and each glyph fills a cell as wide as its
+/// width, or the em when it has none, centred on the pen, and as tall as
+/// its advance (lawkitt/pdf-inspector#36). Each is judged on both sides of
+/// a baseline set so its box centres on that cell.
+fn vertical_glyphs(
+    font: &FontWidthInfo,
+    raw: &[u8],
+    ((size, stand), combined, horizontal_scale, paint): (
+        (f32, GlyphStand),
+        &[f32; 6],
+        f32,
+        RunPaint,
+    ),
+    char_spacing: f32,
+    out: &mut Vec<GlyphBox>,
+) {
+    let Some(vertical) = &font.vertical else {
+        return;
+    };
+    let code_len = if font.is_cid { 2 } else { 1 };
+    let stand = GlyphStand {
+        upright: false,
+        ..stand
+    };
+    // Text space down the page from the show's origin, unscaled.
+    let mut pen = 0.0;
+    for code in raw.chunks_exact(code_len) {
+        let key = match *code {
+            [high, low] => u16::from_be_bytes([high, low]),
+            [byte] => u16::from(byte),
+            _ => continue,
+        };
+        let down = vertical
+            .advances
+            .get(&key)
+            .copied()
+            .unwrap_or(vertical.default_advance)
+            * font.units_scale
+            * size;
+        let width = f32::from(font.widths.get(&key).copied().unwrap_or(font.default_width))
+            * font.units_scale
+            * size;
+        let across = if width != 0.0 { width } else { size };
+        // A judged box reaches a quarter em under its baseline and an em
+        // over it: its middle is 0.375 em over the baseline.
+        let baseline = -(pen + 0.5 * down) - 0.375 * size;
+        let left = -0.5 * across * horizontal_scale;
+        let mut cell = *combined;
+        cell[4] += left * combined[0] + baseline * combined[2];
+        cell[5] += left * combined[1] + baseline * combined[3];
+        let line = Baseline::new(size, stand, &cell, horizontal_scale, Some(paint));
+        out.push(line.glyph(String::new(), 0.0, across));
+        pen += down - char_spacing;
+    }
+}
+
 /// Append the boxes of `codes` glyphs a show paints with no width metrics
-/// for its font, or written top to bottom: each an equal share of the
+/// for its font: each an equal share of the
 /// show's estimated advance `advance_ts` (text space, unscaled) through
 /// `combined` and `horizontal_scale`, carrying `paint`. Under an ActualText
 /// span, so that a mark over such a glyph still takes the replacement.
@@ -461,7 +526,7 @@ mod tests {
             space_width: 278,
             is_cid: false,
             units_scale: 0.001,
-            wmode: 0,
+            vertical: None,
         }
     }
 

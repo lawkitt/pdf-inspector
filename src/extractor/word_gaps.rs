@@ -758,7 +758,7 @@ mod tests {
             space_width: 300,
             is_cid: false,
             units_scale: 0.001,
-            wmode: 0,
+            vertical: None,
         }
     }
 
