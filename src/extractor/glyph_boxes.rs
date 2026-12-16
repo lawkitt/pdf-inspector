@@ -31,6 +31,9 @@ use crate::types::FontWidthInfo;
 /// One glyph of a run: the text its code decodes to (empty when it is not
 /// decoded, as under an ActualText span), the box of page space it paints,
 /// and, under an ActualText span, whose shows may differ, its own paint.
+/// The box is a quarter em under the baseline to an em over it in page y,
+/// as an upright run is judged; a run set at another angle is judged along
+/// its own baseline instead, from `baseline` and `em`.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct GlyphBox {
     pub(crate) text: String,
@@ -38,6 +41,10 @@ pub(crate) struct GlyphBox {
     pub(crate) right: f32,
     pub(crate) bottom: f32,
     pub(crate) top: f32,
+    /// Page x and y of the pen where the glyph starts and ends painting.
+    pub(crate) baseline: [[f32; 2]; 2],
+    /// The em in page units.
+    pub(crate) em: f32,
     pub(crate) paint: Option<RunPaint>,
 }
 
@@ -100,6 +107,8 @@ impl Baseline {
             right: a[0].max(b[0]),
             bottom: a[1].min(b[1]) - 0.25 * self.em,
             top: a[1].max(b[1]) + self.em,
+            baseline: [a, b],
+            em: self.em,
             paint: self.paint,
         }
     }
@@ -408,6 +417,8 @@ mod tests {
             right,
             bottom: 0.0,
             top: 10.0,
+            baseline: [[left, 0.0], [right, 0.0]],
+            em: 10.0,
             paint: None,
         }
     }

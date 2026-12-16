@@ -89,8 +89,11 @@ version and date. Earlier releases are described in their
   paint, hidden glyphs and those of a font with no width metrics (an equal
   share of their estimated advance) included. A form starts with the `Tc`
   and `Tw` in force where it is invoked, and word spacing no longer
-  applies to a two-byte code 32 (lawkitt/mdoc#1863). Only upright runs are
-  judged, and `include_invisible` does
+  applies to a two-byte code 32 (lawkitt/mdoc#1863). A run set at an angle
+  (a margin name up the page, a stamp at 30°) is judged by the same rules
+  along its own baseline, its words and glyphs turned rectangles; one whose
+  place cannot be found from its glyphs or its box goes whole when a mark
+  touches its box (lawkitt/mdoc#1874). `include_invisible` does
   not bring covered words back. A form field's value under such a mark is
   left out the same way, and a page with more covering marks than are read
   is covered whole. Rules ported from PdfCraft's audit

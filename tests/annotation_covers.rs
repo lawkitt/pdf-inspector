@@ -306,3 +306,154 @@ fn a_form_places_its_glyphs_with_the_character_spacing_it_was_invoked_with() {
     assert_left_out(&md, &["5", "6", "7", "8"]);
     assert_eq!(hidden, 1, "{md}");
 }
+
+/// A black square over `area`.
+fn black_square(area: [f32; 4]) -> Dictionary {
+    dictionary! {
+        "Type" => "Annot", "Subtype" => "Square", "Rect" => nums(&area), "IC" => nums(&[0.0]),
+    }
+}
+
+/// The page box of the stretch `from..to` along a run set at `degrees`
+/// from `origin` at the test size, a quarter em under its baseline to an
+/// em over it: its corners' bounds, `grow` wider each side.
+fn turned_box(origin: [f32; 2], degrees: f32, from: f32, to: f32, grow: f32) -> [f32; 4] {
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    let corners = [(from, -0.25), (to, -0.25), (to, 1.0), (from, 1.0)].map(|(t, s)| {
+        [
+            origin[0] + t * cos - s * SIZE * sin,
+            origin[1] + t * sin + s * SIZE * cos,
+        ]
+    });
+    let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
+    for [x, y] in corners {
+        lo = [lo[0].min(x), lo[1].min(y)];
+        hi = [hi[0].max(x), hi[1].max(y)];
+    }
+    [lo[0] - grow, lo[1] - grow, hi[0] + grow, hi[1] + grow]
+}
+
+/// `Tm` setting a run at `degrees` from `origin`.
+fn turned_tm(origin: [f32; 2], degrees: f32) -> String {
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    format!("{cos} {sin} {} {cos} {} {} Tm", -sin, origin[0], origin[1])
+}
+
+#[test]
+fn a_name_set_at_90_degrees_under_a_black_square_is_left_out() {
+    // A margin name reading up the page; another one beside it, under no
+    // mark, stays.
+    let name = "Marginname Surnamex";
+    let at = [540.0, 300.0];
+    let beside = [500.0, 300.0];
+    let pdf = pdf(
+        &format!(
+            "BT /F1 12 Tf 0 g {} ({name}) Tj ET\nBT /F1 12 Tf 0 g {} (Sidekept) Tj ET",
+            turned_tm(at, 90.0),
+            turned_tm(beside, 90.0)
+        ),
+        &[],
+        vec![black_square(turned_box(
+            at,
+            90.0,
+            0.0,
+            width(name, 0.0),
+            1.0,
+        ))],
+    );
+    let (md, hidden) = read(&pdf);
+    assert!(md.contains("Sidekept"), "the name beside went:\n{md}");
+    assert_left_out(&md, &["Marginname", "Surnamex"]);
+    assert_eq!(hidden, 1, "{md}");
+}
+
+#[test]
+fn a_stamp_set_at_30_degrees_under_a_redaction_is_left_out() {
+    let stamp = "Stampword Thirtyword";
+    let at = [300.0, 400.0];
+    let pdf = pdf(
+        &format!("BT /F1 12 Tf 0 g {} ({stamp}) Tj ET", turned_tm(at, 30.0)),
+        &[],
+        vec![redact(turned_box(at, 30.0, 0.0, width(stamp, 0.0), 1.0))],
+    );
+    let (md, hidden) = read(&pdf);
+    assert_left_out(&md, &["Stampword", "Thirtyword"]);
+    assert_eq!(hidden, 1, "{md}");
+}
+
+#[test]
+fn a_mark_over_one_word_of_a_turned_run_takes_that_word_alone() {
+    // Down the page at 270 degrees: the mark lies over the middle word only.
+    let line = "Leadturned Hiddenturned Tailturned";
+    let at = [80.0, 700.0];
+    let from = width("Leadturned ", 0.0);
+    let to = from + width("Hiddenturned", 0.0);
+    let pdf = pdf(
+        &format!("BT /F1 12 Tf 0 g {} ({line}) Tj ET", turned_tm(at, 270.0)),
+        &[],
+        vec![redact(turned_box(at, 270.0, from, to, 0.5))],
+    );
+    let (md, hidden) = read(&pdf);
+    assert!(
+        md.contains("Leadturned") && md.contains("Tailturned"),
+        "the words beside the mark went:\n{md}"
+    );
+    assert_left_out(&md, &["Hiddenturned"]);
+    assert_eq!(hidden, 1, "{md}");
+}
+
+#[test]
+fn a_mark_grazing_a_turned_word_leaves_it() {
+    // A sliver over the first glyph's edge, under half of any glyph.
+    let word = "Grazedturned";
+    let at = [300.0, 400.0];
+    let sliver = turned_box(at, 30.0, 0.0, 1.0, 0.0);
+    let pdf = pdf(
+        &format!("BT /F1 12 Tf 0 g {} ({word}) Tj ET", turned_tm(at, 30.0)),
+        &[],
+        vec![redact([sliver[0], sliver[1], sliver[0] + 1.0, sliver[3]])],
+    );
+    let (md, hidden) = read(&pdf);
+    assert!(md.contains(word), "a grazed word went:\n{md}");
+    assert_eq!(hidden, 0, "{md}");
+}
+
+#[test]
+fn a_mark_over_a_turned_actual_text_glyph_takes_the_span() {
+    let at = [540.0, 300.0];
+    let from = width("Stamped:", 0.0);
+    let pdf = pdf(
+        &format!(
+            "BT /F1 12 Tf 0 g {} /Span << /ActualText (Stamped:9999) >> BDC \
+             (Stamped:9999) Tj EMC ET",
+            turned_tm(at, 90.0)
+        ),
+        &[],
+        vec![redact(turned_box(
+            at,
+            90.0,
+            from,
+            from + width("9999", 0.0),
+            0.5,
+        ))],
+    );
+    let (md, hidden) = read(&pdf);
+    assert_left_out(&md, &["Stamped", "9999"]);
+    assert_eq!(hidden, 1, "{md}");
+}
+
+#[test]
+fn a_turned_run_of_a_font_with_no_metrics_under_a_mark_is_left_out() {
+    // No widths: the run's length is half an em a glyph.
+    let word = "Nometricsturned";
+    let at = [540.0, 300.0];
+    let length = word.len() as f32 * 0.5 * SIZE;
+    let pdf = pdf(
+        &format!("BT /F2 12 Tf 0 g {} ({word}) Tj ET", turned_tm(at, 90.0)),
+        &[],
+        vec![redact(turned_box(at, 90.0, 0.0, length, 1.0))],
+    );
+    let (md, hidden) = read(&pdf);
+    assert_left_out(&md, &[word]);
+    assert_eq!(hidden, 1, "{md}");
+}
