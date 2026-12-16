@@ -1023,7 +1023,8 @@ fn glyph_along(frame: &Frame, glyph: &GlyphBox) -> [f32; 2] {
 /// Type3 font's matrix that turns its glyphs over), or on either side,
 /// the same turned over, when that side is not known for certain: in any
 /// font but an upright one with no embedded program
-/// (`fonts::build_upright_fonts`). A Type3 font's matrix may move its
+/// (`fonts::build_upright_fonts`) that `Tf` set, not a graphics state's
+/// `/Font`. A Type3 font's matrix may move its
 /// glyphs off the baseline as well as turn them over (`[0.001 0 0 -0.001
 /// 0 1]` turns them over and lifts them an em, back over the baseline:
 /// lawkitt/pdf-inspector#36); an embedded program's own matrix may turn

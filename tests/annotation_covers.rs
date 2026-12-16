@@ -74,7 +74,8 @@ fn width(text: &str, tc: f32) -> f32 {
 /// descendant under `Identity-V`, `/F23` the `/F10` font with an embedded
 /// CMap whose dictionary gives its `/WMode` as a name, `/G#FE` and
 /// `/K#FF` the `/F12` font and `/G#FF` and `/K#FE` the `/F1` font, `/H#FE`
-/// the `/F1` font and `/H#FF` the `/F5` font, the forms
+/// the `/F1` font and `/H#FF` the `/F5` font, the graphics states `/GS12`
+/// and `/GS5` setting the `/F12` and `/F5` fonts at 12, the forms
 /// `/X1`, … showing `forms`, and `marks` as the page's annotations.
 fn pdf(content: &str, forms: &[&str], marks: Vec<Dictionary>) -> Vec<u8> {
     let mut doc = Document::with_version("1.7");
@@ -379,13 +380,17 @@ endcmap CMapName currentdict /CMap defineresource pop end end"
     ] {
         fonts.set(name.to_vec(), font);
     }
+    let states = dictionary! {
+        "GS12" => dictionary! { "Type" => "ExtGState", "Font" => vec![f12.into(), 12.into()] },
+        "GS5" => dictionary! { "Type" => "ExtGState", "Font" => vec![f5.into(), 12.into()] },
+    };
     let mut xobjects = Dictionary::new();
     for (i, form) in forms.iter().enumerate() {
         let form_id = doc.add_object(Stream::new(
             dictionary! {
                 "Type" => "XObject", "Subtype" => "Form",
                 "BBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
-                "Resources" => dictionary! { "Font" => fonts.clone() },
+                "Resources" => dictionary! { "Font" => fonts.clone(), "ExtGState" => states.clone() },
             },
             form.as_bytes().to_vec(),
         ));
@@ -398,7 +403,9 @@ endcmap CMapName currentdict /CMap defineresource pop end end"
     let page_id = doc.add_object(dictionary! {
         "Type" => "Page", "Parent" => pages_id,
         "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
-        "Resources" => dictionary! { "Font" => fonts, "XObject" => xobjects },
+        "Resources" => dictionary! {
+            "Font" => fonts, "XObject" => xobjects, "ExtGState" => states,
+        },
         "Contents" => content_id,
         "Annots" => marks.into_iter().map(Object::Dictionary).collect::<Vec<_>>(),
     });
@@ -1634,6 +1641,45 @@ fn a_mark_over_the_lower_glyphs_of_a_span_whose_cmap_names_its_writing_mode_take
         vec![redact(LOWER_GLYPHS)],
     );
     let (md, hidden) = read(&pdf);
+    assert_left_out(&md, &["4321"]);
+    assert_eq!(hidden, 1, "{md}");
+}
+
+/// A span of `4321` at `LEFT`, 300, shown after `before` sets its font,
+/// and a tight mark under its baseline, where glyphs turned over
+/// stand: `(Markdown, hidden stretches)`.
+fn under_a_state_font(before: &str) -> (String, u32) {
+    let y = 300.0;
+    let content = format!(
+        "{before} BT 0 g {LEFT} {y} Td /Span << /ActualText (4321) >> BDC (4321) Tj EMC ET"
+    );
+    let mark = redact([LEFT, y - 12.0, LEFT + width("4321", 0.0), y]);
+    read(&pdf(&content, &[], vec![mark]))
+}
+
+#[test]
+fn a_tight_mark_under_a_span_of_a_font_a_graphics_state_sets_takes_it() {
+    // `/GS12` sets the `/F12` font, whose program turns its glyphs over,
+    // after `Tf` set the upright `/F1`: a viewer draws the `/F12` glyphs
+    // under the baseline (lawkitt/pdf-inspector#36, privacy re-read of
+    // c627d39, P1, probes E1 and E1b).
+    for before in [
+        "/F1 12 Tf /GS12 gs",
+        "BT /F1 12 Tf ET /GS12 gs",
+        "/F1 12 Tf /GS12 gs q Q",
+        "/GS12 gs q /F1 12 Tf Q",
+    ] {
+        let (md, hidden) = under_a_state_font(before);
+        assert_left_out(&md, &["4321"]);
+        assert_eq!(hidden, 1, "{before}: {md}");
+    }
+}
+
+#[test]
+fn a_tight_mark_under_a_span_of_a_type3_font_a_graphics_state_sets_takes_it() {
+    // `/GS5` sets the `/F5` Type3 font, whose matrix turns its glyphs over
+    // (lawkitt/pdf-inspector#36, privacy re-read of c627d39, P1, probe E2).
+    let (md, hidden) = under_a_state_font("/F1 12 Tf /GS5 gs");
     assert_left_out(&md, &["4321"]);
     assert_eq!(hidden, 1, "{md}");
 }

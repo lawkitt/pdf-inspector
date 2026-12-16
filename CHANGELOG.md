@@ -102,7 +102,8 @@ version and date. Earlier releases are described in their
   baseline, and on either side in every other font (a Type3 font, an
   embedded program, a vertical font, a font box under the baseline, a
   `/WMode` that is no number, a resource name that reads the same as
-  another font's once decoded, `/F#FE` and `/F#FF`), and at its `Tf` size
+  another font's once decoded, `/F#FE` and `/F#FF`, and any font a
+  graphics state's `/Font` set, until the next `Tf`), and at its `Tf` size
   or, where a Type3 font's matrix renders it smaller, at that size too. A
   font that may be written top to bottom (a CMap name ending in `V`,
   `Identity-V` and Adobe's `-V` CMaps included, an embedded CMap that says
