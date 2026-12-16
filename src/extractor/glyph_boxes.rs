@@ -50,9 +50,13 @@ pub(crate) struct GlyphBox {
     /// as `run_geometry` places a run's box: perpendicular to the
     /// baseline, as long as the y axis reaches across it.
     pub(crate) up: [f32; 2],
+    /// `em` and `up` at the `Tf` size, when the font's scale shrank them:
+    /// the whole font's `/FontBBox` says nothing of one glyph's own `d1`
+    /// box, which may stand taller.
+    pub(crate) nominal: Option<(f32, [f32; 2])>,
     pub(crate) paint: Option<RunPaint>,
     /// Whether the glyph surely stands on the side of `up`: not when its
-    /// font is not an ordinary one ([`GlyphStand::ordinary`]).
+    /// font is not upright ([`GlyphStand::upright`]).
     pub(crate) side_known: bool,
 }
 
@@ -83,40 +87,43 @@ pub(crate) struct GlyphStand {
     pub(crate) scale: f32,
     /// Whether the font's matrix turns its glyphs over.
     pub(crate) flipped: bool,
-    /// Whether the font is an ordinary one, whose glyphs stand on the side
-    /// of the baseline the text matrix and size say.
-    pub(crate) ordinary: bool,
+    /// Whether the font's glyphs surely stand upright on a horizontal
+    /// baseline, on the side the text matrix and size say: a font
+    /// `fonts::build_upright_fonts` keeps, with no embedded program. Not
+    /// so for an embedded program (its own `/FontMatrix` may turn its
+    /// glyphs over, its outlines may lie under the baseline), a vertical
+    /// font, a `/FontBBox` whose top is at most a quarter em, or a Type3
+    /// font (lawkitt/pdf-inspector#36).
+    pub(crate) upright: bool,
 }
 
 impl GlyphStand {
-    /// An ordinary font that renders its glyphs at the `Tf` size, upright.
+    /// An upright font that renders its glyphs at the `Tf` size.
     #[cfg(test)]
     pub(crate) const PLAIN: GlyphStand = GlyphStand {
         scale: 1.0,
         flipped: false,
-        ordinary: true,
+        upright: true,
     };
 
     /// How the glyphs of the font named `font` stand, from the Type3 fonts'
-    /// `scales` and `flips` and the `ordinary` fonts (Type0, Type1, MMType1
-    /// and TrueType).
+    /// `scales` and `flips` and the `upright` fonts.
     ///
     /// The scale comes from the whole font's `/FontBBox`, so a glyph may
-    /// render smaller than it says: one that says larger than the nominal
-    /// em is judged at the nominal em, which a mark over the glyph holds,
-    /// as before the scale (lawkitt/pdf-inspector#36). A font not known to
-    /// be ordinary (a Type3 font, whose matrix may move its glyphs off the
-    /// baseline as well as turn them over) is judged on both sides.
+    /// render smaller or larger than it says: one that says larger than
+    /// the nominal em is judged at the nominal em, as before the scale, and
+    /// one that says smaller is held at either em (lawkitt/pdf-inspector#36).
+    /// A font not known to be upright is judged on both sides.
     pub(crate) fn of(
         font: &str,
         scales: &HashMap<String, f32>,
         flips: &HashSet<String>,
-        ordinary: &HashSet<String>,
+        upright: &HashSet<String>,
     ) -> GlyphStand {
         GlyphStand {
             scale: scales.get(font).copied().unwrap_or(1.0).min(1.0),
             flipped: flips.contains(font),
-            ordinary: ordinary.contains(font),
+            upright: upright.contains(font),
         }
     }
 }
@@ -134,6 +141,8 @@ struct Baseline {
     em: f32,
     /// The em across the baseline, towards where the glyphs stand.
     up: [f32; 2],
+    /// `em` and `up` at the `Tf` size, when the font's scale shrinks them.
+    nominal: Option<(f32, [f32; 2])>,
     paint: Option<RunPaint>,
     side_known: bool,
 }
@@ -150,21 +159,26 @@ impl Baseline {
             horizontal_scale * combined[0],
             horizontal_scale * combined[1],
         ];
-        let rendered = size.abs() * stand.scale.abs();
         // A negative size turns the glyphs around, and so does the font's
         // matrix: both turn them back.
-        let side = if (size < 0.0) != stand.flipped {
-            -rendered
-        } else {
-            rendered
+        let turned = (size < 0.0) != stand.flipped;
+        let stand_at = |scale: f32| {
+            let rendered = size.abs() * scale.abs();
+            let side = if turned { -rendered } else { rendered };
+            (
+                rendered * combined[2].hypot(combined[3]),
+                glyph_up(step, [combined[2], combined[3]], side),
+            )
         };
+        let (em, up) = stand_at(stand.scale);
         Baseline {
             origin: [combined[4], combined[5]],
             step,
-            em: rendered * combined[2].hypot(combined[3]),
-            up: glyph_up(step, [combined[2], combined[3]], side),
+            em,
+            up,
+            nominal: (stand.scale.abs() < 1.0).then(|| stand_at(1.0)),
             paint,
-            side_known: stand.ordinary,
+            side_known: stand.upright,
         }
     }
 
@@ -177,23 +191,47 @@ impl Baseline {
             ]
         };
         let (a, b) = (at(from), at(to));
-        let (under, over) = if self.up[1] < 0.0 {
-            (self.em, 0.25 * self.em)
-        } else {
-            (0.25 * self.em, self.em)
-        };
+        let [bottom, top] = page_extent([a, b], self.em, self.up);
         GlyphBox {
             text,
             left: a[0].min(b[0]),
             right: a[0].max(b[0]),
-            bottom: a[1].min(b[1]) - under,
-            top: a[1].max(b[1]) + over,
+            bottom,
+            top,
             baseline: [a, b],
             em: self.em,
             up: self.up,
+            nominal: self.nominal,
             paint: self.paint,
             side_known: self.side_known,
         }
+    }
+}
+
+/// Page y from a quarter `em` under a glyph's `baseline` to an `em` over
+/// it, turned over when `up` points down the page.
+fn page_extent([a, b]: [[f32; 2]; 2], em: f32, up: [f32; 2]) -> [f32; 2] {
+    let (under, over) = if up[1] < 0.0 {
+        (em, 0.25 * em)
+    } else {
+        (0.25 * em, em)
+    };
+    [a[1].min(b[1]) - under, a[1].max(b[1]) + over]
+}
+
+impl GlyphBox {
+    /// The glyph at its `Tf` size, when its font's scale shrank it.
+    pub(crate) fn at_nominal(&self) -> Option<GlyphBox> {
+        let (em, up) = self.nominal?;
+        let [bottom, top] = page_extent(self.baseline, em, up);
+        Some(GlyphBox {
+            bottom,
+            top,
+            em,
+            up,
+            nominal: None,
+            ..self.clone()
+        })
     }
 }
 
@@ -547,6 +585,7 @@ mod tests {
             up: [0.0, 10.0],
             paint: None,
             side_known: true,
+            nominal: None,
         }
     }
 

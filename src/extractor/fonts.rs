@@ -339,6 +339,98 @@ pub(crate) fn build_type3_y_flips(
     flipped
 }
 
+/// Resource names of the fonts whose glyphs surely stand upright on a
+/// horizontal baseline, over it as the text matrix and size say: a Type1,
+/// MMType1, TrueType or Type0 font that embeds no program, so a viewer
+/// draws it with an upright substitute, written left to right (a Type0
+/// font's encoding a name ending in `-H`, no `/WMode 1`), whose
+/// `/FontBBox`, when it gives one, reaches over a quarter em above the
+/// baseline (lawkitt/pdf-inspector#36).
+///
+/// Every other font may draw under its baseline or along another axis: a
+/// Type3 font's matrix may turn and move its glyphs, an embedded program's
+/// own `/FontMatrix` may turn them over and its outlines may lie under the
+/// baseline, and a vertical font's glyphs hang under the pen. Its glyphs
+/// are judged on both sides of their baseline.
+pub(crate) fn build_upright_fonts(
+    doc: &Document,
+    fonts: &std::collections::BTreeMap<Vec<u8>, &lopdf::Dictionary>,
+) -> std::collections::HashSet<String> {
+    fonts
+        .iter()
+        .filter(|(_, font)| font_is_upright(doc, font))
+        .map(|(name, _)| String::from_utf8_lossy(name).into_owned())
+        .collect()
+}
+
+fn font_is_upright(doc: &Document, font: &lopdf::Dictionary) -> bool {
+    let name = |dict: &lopdf::Dictionary, key: &[u8]| {
+        dict.get(key)
+            .ok()
+            .and_then(|o| match o {
+                Object::Reference(r) => doc.get_object(*r).ok(),
+                other => Some(other),
+            })
+            .and_then(|o| o.as_name().ok())
+            .map(<[u8]>::to_vec)
+    };
+    let num = |o: &Object| match o {
+        Object::Reference(r) => doc.get_object(*r).ok().and_then(get_number),
+        other => get_number(other),
+    };
+    let vertical = font
+        .get(b"WMode")
+        .ok()
+        .and_then(num)
+        .is_some_and(|mode| mode != 0.0);
+    fn descriptor_of<'a>(
+        doc: &'a Document,
+        dict: &'a lopdf::Dictionary,
+    ) -> Option<&'a lopdf::Dictionary> {
+        dict.get(b"FontDescriptor")
+            .ok()
+            .and_then(|o| resolve_dict(doc, o))
+    }
+    let descriptor = match name(font, b"Subtype").as_deref() {
+        Some(b"Type1" | b"MMType1" | b"TrueType") if !vertical => descriptor_of(doc, font),
+        Some(b"Type0") if !vertical => {
+            if !name(font, b"Encoding").is_some_and(|encoding| encoding.ends_with(b"-H")) {
+                return false;
+            }
+            let Some(cid_font) = font
+                .get(b"DescendantFonts")
+                .ok()
+                .and_then(|o| resolve_array(doc, o))
+                .and_then(|fonts| fonts.first())
+                .and_then(|o| resolve_dict(doc, o))
+            else {
+                return false;
+            };
+            descriptor_of(doc, cid_font)
+        }
+        _ => return false,
+    };
+    let Some(descriptor) = descriptor else {
+        return true;
+    };
+    let embedded = [b"FontFile".as_slice(), b"FontFile2", b"FontFile3"]
+        .iter()
+        .any(|key| descriptor.get(key).is_ok());
+    let low_box = descriptor
+        .get(b"FontBBox")
+        .ok()
+        .and_then(|o| resolve_array(doc, o))
+        .is_some_and(|bbox| {
+            let at = |i: usize| bbox.get(i).and_then(num);
+            match (at(1), at(3)) {
+                (Some(y0), Some(y1)) => y0.max(y1) <= 250.0,
+                // A box it cannot read: in doubt.
+                _ => true,
+            }
+        });
+    !embedded && !low_box
+}
+
 /// The name a `TextItem` carries for its font: the `/BaseFont` family name
 /// ("ABCDEF+CMMI10"), which identifies the actual face, rather than the
 /// arbitrary per-page resource tag ("F2").
