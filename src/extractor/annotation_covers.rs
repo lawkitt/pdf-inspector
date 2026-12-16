@@ -1016,7 +1016,9 @@ fn glyph_along(frame: &Frame, glyph: &GlyphBox) -> [f32; 2] {
 /// Whether `cover` holds half of what `glyph` paints, `frame` its run's,
 /// on either side of its baseline: a quarter em under it to an em over
 /// it, or the same turned over, at the em it is judged at
-/// ([`GlyphStand`](super::glyph_boxes::GlyphStand)). Which side a glyph
+/// ([`GlyphStand`](super::glyph_boxes::GlyphStand)): at its `Tf` size, as
+/// `main` judged it, or, where its font's scale shrank it, at the size it
+/// renders. Which side a glyph
 /// stands on is not known for certain: a Type3 font's matrix may move its
 /// glyphs off the baseline as well as turn them over (`[0.001 0 0 -0.001
 /// 0 1]` turns them over and lifts them an em, back over the baseline:
@@ -1025,19 +1027,17 @@ fn glyph_along(frame: &Frame, glyph: &GlyphBox) -> [f32; 2] {
 /// font's glyphs hang under the pen; a show may be upside down in an
 /// upright span. The one-sided rule waits on lawkitt/mdoc#1897. An
 /// ActualText span goes whole, so a mark over either side takes it:
-/// leaving out too much is the safe side. A glyph its font's scale
-/// shrank is held at its `Tf` size too, as a glyph's own `d1` box may
-/// stand taller than its font's `/FontBBox` says. A glyph on a baseline along x in an upright run is
-/// measured across its page box, as such a run's words are judged, and
-/// across its own baseline too, at the em its `up` reaches; one elsewhere,
-/// wherever it stands (a span may show glyphs at other angles
-/// than its first), across its own baseline. A glyph with no em to stand
-/// by is held when `cover` touches its page box.
+/// leaving out too much is the safe side. A glyph on a baseline along x
+/// in an upright run is measured across its page box, as such a run's
+/// words are judged, and across its own baseline too, at the em its `up`
+/// reaches; one elsewhere, wherever it stands (a span may show glyphs at
+/// other angles than its first), across its own baseline. A glyph with no
+/// em to stand by is held when `cover` touches its page box.
 fn holds_glyph(frame: &Frame, cover: [f32; 4], glyph: &GlyphBox) -> bool {
     holds_glyph_at(frame, cover, glyph)
         || glyph
-            .at_nominal()
-            .is_some_and(|nominal| holds_glyph_at(frame, cover, &nominal))
+            .at_shrunk()
+            .is_some_and(|shrunk| holds_glyph_at(frame, cover, &shrunk))
 }
 
 /// [`holds_glyph`] at the em `glyph` carries.
@@ -1858,7 +1858,7 @@ mod tests {
             em: 10.0,
             up: [0.0, 10.0],
             paint: None,
-            nominal: None,
+            shrunk: None,
         }
     }
 
@@ -1884,7 +1884,7 @@ mod tests {
             em: 10.0,
             up: [0.0, 10.0],
             paint: Some(black),
-            nominal: None,
+            shrunk: None,
         });
         // A black highlight tight over the digits' line takes it all.
         let digits = covers(&[([99.0, 667.0, 123.0, 681.0], Hides::LowContrast([0, 0, 0]))]);

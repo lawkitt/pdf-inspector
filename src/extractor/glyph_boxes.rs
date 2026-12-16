@@ -50,10 +50,12 @@ pub(crate) struct GlyphBox {
     /// as `run_geometry` places a run's box: perpendicular to the
     /// baseline, as long as the y axis reaches across it.
     pub(crate) up: [f32; 2],
-    /// `em` and `up` at the `Tf` size, when the font's scale shrank them:
-    /// the whole font's `/FontBBox` says nothing of one glyph's own `d1`
-    /// box, which may stand taller.
-    pub(crate) nominal: Option<(f32, [f32; 2])>,
+    /// `em` and `up` at the size the glyph renders, when its font's
+    /// scale shrinks it. `em` and `up` stay at the `Tf` size, as `main`
+    /// judged them, every run's frame and extent with them: the whole
+    /// font's `/FontBBox` says nothing of one glyph's own `d1` box, which
+    /// may stand taller, so the shrunk glyph is only judged as well.
+    pub(crate) shrunk: Option<(f32, [f32; 2])>,
     pub(crate) paint: Option<RunPaint>,
 }
 
@@ -118,8 +120,9 @@ struct Baseline {
     em: f32,
     /// The em across the baseline, towards where the glyphs stand.
     up: [f32; 2],
-    /// `em` and `up` at the `Tf` size, when the font's scale shrinks them.
-    nominal: Option<(f32, [f32; 2])>,
+    /// `em` and `up` at the size the glyphs render, when the font's scale
+    /// shrinks them.
+    shrunk: Option<(f32, [f32; 2])>,
     paint: Option<RunPaint>,
 }
 
@@ -135,22 +138,25 @@ impl Baseline {
             horizontal_scale * combined[0],
             horizontal_scale * combined[1],
         ];
-        // A negative size turns the glyphs around.
-        let stand_at = |scale: f32| {
-            let rendered = size.abs() * scale.abs();
+        // At the `Tf` size, as `main` computed it, bit for bit; shrunk by
+        // the font's scale besides. A negative size turns the glyphs
+        // around.
+        let em = size.abs() * combined[2].hypot(combined[3]);
+        let up = glyph_up(step, [combined[2], combined[3]], size);
+        let shrunk = (stand.scale.abs() < 1.0).then(|| {
+            let rendered = size.abs() * stand.scale.abs();
             let side = if size < 0.0 { -rendered } else { rendered };
             (
                 rendered * combined[2].hypot(combined[3]),
                 glyph_up(step, [combined[2], combined[3]], side),
             )
-        };
-        let (em, up) = stand_at(stand.scale);
+        });
         Baseline {
             origin: [combined[4], combined[5]],
             step,
             em,
             up,
-            nominal: (stand.scale.abs() < 1.0).then(|| stand_at(1.0)),
+            shrunk,
             paint,
         }
     }
@@ -174,7 +180,7 @@ impl Baseline {
             baseline: [a, b],
             em: self.em,
             up: self.up,
-            nominal: self.nominal,
+            shrunk: self.shrunk,
             paint: self.paint,
         }
     }
@@ -187,16 +193,16 @@ fn page_extent([a, b]: [[f32; 2]; 2], em: f32) -> [f32; 2] {
 }
 
 impl GlyphBox {
-    /// The glyph at its `Tf` size, when its font's scale shrank it.
-    pub(crate) fn at_nominal(&self) -> Option<GlyphBox> {
-        let (em, up) = self.nominal?;
+    /// The glyph at the size it renders, when its font's scale shrank it.
+    pub(crate) fn at_shrunk(&self) -> Option<GlyphBox> {
+        let (em, up) = self.shrunk?;
         let [bottom, top] = page_extent(self.baseline, em);
         Some(GlyphBox {
             bottom,
             top,
             em,
             up,
-            nominal: None,
+            shrunk: None,
             ..self.clone()
         })
     }
@@ -701,7 +707,7 @@ mod tests {
             em: 10.0,
             up: [0.0, 10.0],
             paint: None,
-            nominal: None,
+            shrunk: None,
         }
     }
 
