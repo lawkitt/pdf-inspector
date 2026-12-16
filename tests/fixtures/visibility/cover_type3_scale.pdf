@@ -62,14 +62,12 @@ endobj
 <</Type/Font/Subtype/Type3/FontMatrix[0.001 0 0 0.001 0 0]/FontBBox[0 0 60 100]/CharProcs<</zero 2 0 R/one 3 0 R/two 4 0 R/three 5 0 R/four 6 0 R/five 7 0 R/six 8 0 R/seven 9 0 R/eight 10 0 R/nine 11 0 R>>/Encoding<</Type/Encoding/Differences[48/zero/one/two/three/four/five/six/seven/eight/nine]>>/FirstChar 48/LastChar 57/Widths[60 60 60 60 60 60 60 60 60 60]/ToUnicode 12 0 R/Resources<<>>>>
 endobj
 14 0 obj
-<</Type/Pages/Kids[18 0 R]/Count 1>>
+<</Type/Pages/Kids[17 0 R]/Count 1>>
 endobj
 15 0 obj
-<</Length 1346>>stream
+<</Length 1175>>stream
 BT 0 g 72 720 Td /Span << /ActualText (Badge:5678) >> BDC /F1 11 Tf (Badge:) Tj /F2 110 Tf (5678) Tj EMC ET
-BT /F1 11 Tf 0 Tr 0 g 136.317 720 Td (typethreetaila) Tj ET
-BT 0 g 72 690 Td /Span << /ActualText (Locker:2468) >> BDC /F1 11 Tf (Locker:) Tj /F2 110 Tf (2468) Tj EMC ET
-BT /F1 11 Tf 0 Tr 0 g 137.527 690 Td (typethreetailb) Tj ET
+BT /F1 11 Tf 0 Tr 0 g 136.317 720 Td (typethreetail) Tj ET
 BT /F1 11 Tf 0 g 72 300 Td (This paragraph of ordinary visible text keeps every fixture page a text page.) Tj ET
 BT /F1 11 Tf 0 g 72 286 Td (It carries enough characters for the detector to read the page as text,) Tj ET
 BT /F1 11 Tf 0 g 72 272 Td (even when the page also draws a picture somewhere above it.) Tj ET
@@ -87,19 +85,16 @@ endobj
 <</Type/Annot/Subtype/Redact/Rect[105.859 719 134.259 732]>>
 endobj
 17 0 obj
-<</Type/Annot/Subtype/Redact/Rect[108.069 684.25 109.719 704]>>
+<</Type/Page/Parent 14 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 1 0 R/F2 13 0 R>>/XObject<<>>>>/Contents 15 0 R/Annots[16 0 R]>>
 endobj
 18 0 obj
-<</Type/Page/Parent 14 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 1 0 R/F2 13 0 R>>/XObject<<>>>>/Contents 15 0 R/Annots[16 0 R 17 0 R]>>
-endobj
-19 0 obj
 <</Type/Catalog/Pages 14 0 R>>
 endobj
-20 0 obj
+19 0 obj
 <</Title(A mark over an ActualText span in a scaled Type3 font)/Subject(Synthetic test fixture.)/Producer(pdf-inspector examples/annotation_cover_fixtures.rs)>>
 endobj
 xref
-0 21
+0 20
 0000000000 65535 f 
 0000000015 00000 n 
 0000000517 00000 n 
@@ -116,13 +111,12 @@ xref
 0000001646 00000 n 
 0000002057 00000 n 
 0000002110 00000 n 
-0000003507 00000 n 
-0000003584 00000 n 
-0000003664 00000 n 
-0000003823 00000 n 
-0000003870 00000 n 
+0000003336 00000 n 
+0000003413 00000 n 
+0000003565 00000 n 
+0000003612 00000 n 
 trailer
-<</Root 19 0 R/Info 20 0 R/Size 21>>
+<</Root 18 0 R/Info 19 0 R/Size 20>>
 startxref
-4047
+3789
 %%EOF

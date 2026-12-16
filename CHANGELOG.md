@@ -95,13 +95,15 @@ version and date. Earlier releases are described in their
   the way its pen moved when its glyphs were measured, else at its angle,
   as one word. One whose place cannot be found from its glyphs or its box
   goes whole when a mark touches its box, and an ActualText glyph is
-  judged where it stands, on the side of its baseline it stands on, at the
-  size it renders, a Type3 font's matrix included (lawkitt/mdoc#1874,
-  lawkitt/mdoc#1877). `include_invisible` does not bring covered words
-  back. A form field's value under such a mark is left out the same way,
-  and a page with more covering marks than are read is covered whole.
-  Rules ported from PdfCraft's audit (storytold/pdfcraft, MIT OR
-  Apache-2.0); synthetic fixtures for each case are in `tests/fixtures/visibility/`, written by
+  judged where it stands: on the side of its baseline it stands on, or on
+  either side in a Type3 font, whose matrix may move its glyphs off the
+  baseline, and at the size it renders where a Type3 font's matrix renders
+  it smaller than its `Tf` size (lawkitt/mdoc#1874, lawkitt/mdoc#1877).
+  `include_invisible` does not bring covered words back. A form field's
+  value under such a mark is left out the same way, and a page with more
+  covering marks than are read is covered whole. Rules ported from
+  PdfCraft's audit (storytold/pdfcraft, MIT OR Apache-2.0); synthetic
+  fixtures for each case are in `tests/fixtures/visibility/`, written by
   `examples/annotation_cover_fixtures.rs` (lawkitt/mdoc#1563).
 - The OCR pipeline leaves out the words OCR reads, and the native words
   PDFium recovers, under the same covering marks, and counts them in

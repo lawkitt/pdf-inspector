@@ -51,6 +51,9 @@ pub(crate) struct GlyphBox {
     /// baseline, as long as the y axis reaches across it.
     pub(crate) up: [f32; 2],
     pub(crate) paint: Option<RunPaint>,
+    /// Whether the glyph surely stands on the side of `up`: not when its
+    /// font is not an ordinary one ([`GlyphStand::ordinary`]).
+    pub(crate) side_known: bool,
 }
 
 /// The glyph boxes of the items that carry them, by item index.
@@ -70,36 +73,50 @@ pub(crate) fn append_glyphs(into: &mut ItemGlyphs, glyphs: ItemGlyphs, base: usi
 /// a character, which glyph boxes ignore).
 pub(crate) type DecodeCode<'d> = dyn FnMut(&Object) -> Option<(String, bool)> + 'd;
 
-/// How a font's glyphs stand against its `Tf` size, as `run_geometry`
-/// places a run's box: a Type3 font's matrix may scale them far from the em
-/// (`fonts::build_type3_scales`) and turn them over
-/// (`fonts::build_type3_y_flips`).
+/// How a font's glyphs stand against its `Tf` size: a Type3 font's matrix
+/// may scale them far from the em (`fonts::build_type3_scales`) and turn
+/// them over (`fonts::build_type3_y_flips`).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct GlyphStand {
-    /// The rendered em per unit of `Tf` size.
+    /// The em a glyph is judged at per unit of `Tf` size: the rendered em
+    /// where a Type3 font's renders smaller, else the nominal one.
     pub(crate) scale: f32,
     /// Whether the font's matrix turns its glyphs over.
     pub(crate) flipped: bool,
+    /// Whether the font is an ordinary one, whose glyphs stand on the side
+    /// of the baseline the text matrix and size say.
+    pub(crate) ordinary: bool,
 }
 
 impl GlyphStand {
-    /// A font that renders its glyphs at the `Tf` size, upright.
+    /// An ordinary font that renders its glyphs at the `Tf` size, upright.
     #[cfg(test)]
     pub(crate) const PLAIN: GlyphStand = GlyphStand {
         scale: 1.0,
         flipped: false,
+        ordinary: true,
     };
 
     /// How the glyphs of the font named `font` stand, from the Type3 fonts'
-    /// `scales` and `flips`.
+    /// `scales` and `flips` and the `ordinary` fonts (Type0, Type1, MMType1
+    /// and TrueType).
+    ///
+    /// The scale comes from the whole font's `/FontBBox`, so a glyph may
+    /// render smaller than it says: one that says larger than the nominal
+    /// em is judged at the nominal em, which a mark over the glyph holds,
+    /// as before the scale (lawkitt/pdf-inspector#36). A font not known to
+    /// be ordinary (a Type3 font, whose matrix may move its glyphs off the
+    /// baseline as well as turn them over) is judged on both sides.
     pub(crate) fn of(
         font: &str,
         scales: &HashMap<String, f32>,
         flips: &HashSet<String>,
+        ordinary: &HashSet<String>,
     ) -> GlyphStand {
         GlyphStand {
-            scale: scales.get(font).copied().unwrap_or(1.0),
+            scale: scales.get(font).copied().unwrap_or(1.0).min(1.0),
             flipped: flips.contains(font),
+            ordinary: ordinary.contains(font),
         }
     }
 }
@@ -118,6 +135,7 @@ struct Baseline {
     /// The em across the baseline, towards where the glyphs stand.
     up: [f32; 2],
     paint: Option<RunPaint>,
+    side_known: bool,
 }
 
 impl Baseline {
@@ -146,6 +164,7 @@ impl Baseline {
             em: rendered * combined[2].hypot(combined[3]),
             up: glyph_up(step, [combined[2], combined[3]], side),
             paint,
+            side_known: stand.ordinary,
         }
     }
 
@@ -173,6 +192,7 @@ impl Baseline {
             em: self.em,
             up: self.up,
             paint: self.paint,
+            side_known: self.side_known,
         }
     }
 }
@@ -182,11 +202,12 @@ impl Baseline {
 /// size of `size` (see `run_geometry`): perpendicular to the baseline, the
 /// side the y axis points to (the other one for a negative size, which
 /// turns the glyphs around), as long as `size` times what the y axis
-/// reaches across it. A baseline that goes nowhere takes the y axis itself.
+/// reaches across it. A baseline that goes nowhere takes the y axis itself,
+/// turned around for a negative size (lawkitt/pdf-inspector#36).
 fn glyph_up(step: [f32; 2], y_axis: [f32; 2], size: f32) -> [f32; 2] {
     let length = step[0].hypot(step[1]);
     if length.is_nan() || length <= f32::EPSILON {
-        return [size.abs() * y_axis[0], size.abs() * y_axis[1]];
+        return [size * y_axis[0], size * y_axis[1]];
     }
     let across = [-step[1] / length, step[0] / length];
     let reach = y_axis[0] * across[0] + y_axis[1] * across[1];
@@ -525,6 +546,7 @@ mod tests {
             em: 10.0,
             up: [0.0, 10.0],
             paint: None,
+            side_known: true,
         }
     }
 

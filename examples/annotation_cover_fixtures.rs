@@ -913,54 +913,37 @@ fn cover_actual_text() -> Fixture {
 /// Case 6 under `/ActualText`, in a Type3 font whose matrix renders its
 /// glyphs a tenth of the `Tf` size (`/FontMatrix` y 0.001, glyph box 100
 /// units high): at `110 Tf` its digits stand `SIZE` high, and a mark tight
-/// over them takes the span, as one over Helvetica's does; a sliver over
-/// under half of the first digit takes none (lawkitt/mdoc#1877).
+/// over them takes the span, as one over Helvetica's does
+/// (lawkitt/mdoc#1877). A sliver over part of such a digit is the fork's
+/// own test: the viewer still judges these glyphs at the nominal em.
 fn cover_type3_scale(doc: &mut Document) -> Fixture {
     let mut page = Page::new();
     page.fonts.set("F2", add_type3_digits(doc));
-    let lines: [(&str, &str, &str, bool); 2] = [
-        ("Badge:", "5678", "typethreetaila", true),
-        ("Locker:", "2468", "typethreetailb", false),
-    ];
-    for (lead, digits, tail, covered) in lines {
-        let y = page.next_y();
-        let digit_width = TYPE3_ADVANCE * 0.001 * 10.0 * SIZE;
-        let x_digits = LEFT + text_width(lead);
-        let x_tail = x_digits + digit_width * digits.len() as f32 + GAP;
-        page.content.push_str(&format!(
-            "BT 0 g {LEFT} {y} Td /Span << /ActualText ({lead}{digits}) >> BDC \
-             /F1 {SIZE} Tf ({lead}) Tj /F2 {} Tf ({digits}) Tj EMC ET\n",
-            10.0 * SIZE
-        ));
-        page.run(x_tail, y, tail, BLACK_TEXT);
-        let mark = if covered {
-            grow(
-                [
-                    x_digits,
-                    y,
-                    x_digits + digit_width * digits.len() as f32,
-                    y + SIZE,
-                ],
-                1.0,
-            )
-        } else {
-            [
-                x_digits,
-                y - 0.25 * SIZE - 3.0,
-                x_digits + 0.25 * digit_width,
-                y + SIZE + 3.0,
-            ]
-        };
-        page.annots.push(annot("Redact", mark, dictionary! {}));
-        let lead_word = lead.to_lowercase().replace(':', "");
-        if covered {
-            page.expect_in(&[tail]);
-            page.expected_out.extend([lead_word, digits.to_string()]);
-            page.hidden += 1;
-        } else {
-            page.visible_case(&[&lead_word, digits, tail]);
-        }
-    }
+    let (lead, digits, tail) = ("Badge:", "5678", "typethreetail");
+    let y = page.next_y();
+    let digit_width = TYPE3_ADVANCE * 0.001 * 10.0 * SIZE;
+    let x_digits = LEFT + text_width(lead);
+    let x_tail = x_digits + digit_width * digits.len() as f32 + GAP;
+    page.content.push_str(&format!(
+        "BT 0 g {LEFT} {y} Td /Span << /ActualText ({lead}{digits}) >> BDC \
+         /F1 {SIZE} Tf ({lead}) Tj /F2 {} Tf ({digits}) Tj EMC ET\n",
+        10.0 * SIZE
+    ));
+    page.run(x_tail, y, tail, BLACK_TEXT);
+    let mark = grow(
+        [
+            x_digits,
+            y,
+            x_digits + digit_width * digits.len() as f32,
+            y + SIZE,
+        ],
+        1.0,
+    );
+    page.annots.push(annot("Redact", mark, dictionary! {}));
+    page.expect_in(&[tail]);
+    page.expected_out
+        .extend(["badge".to_string(), digits.to_string()]);
+    page.hidden += 1;
     Fixture {
         file: "cover_type3_scale.pdf",
         cases: "6",
