@@ -157,6 +157,8 @@
 //! recovered word when it is within contrast 3 of black, as the text
 //! layer's colours are not read.
 
+use std::collections::HashMap;
+
 use lopdf::{Dictionary, Document, Object, ObjectId};
 
 use super::annotations::{name, number, quads, rect, MAX_ANNOTATION_QUADS};
@@ -485,6 +487,16 @@ impl PageCovers {
         }
     }
 
+    /// Whether a mark that hides one of `glyphs`, painted for `item`,
+    /// holds it where it lies on `frame`.
+    fn holds_any_glyph(&self, item: &TextItem, frame: &Frame, glyphs: &[GlyphBox]) -> bool {
+        glyphs.iter().any(|glyph| {
+            self.covers.iter().any(|cover| {
+                hides_glyph(cover.hides, glyph, item) && holds_glyph(frame, cover.area, glyph)
+            })
+        })
+    }
+
     /// Per word of `item` (see the module docs), whether a mark covers it;
     /// `None` when the run is not judged. `layout` says where the run and
     /// its characters lie; `glyphs` are the boxes of the glyphs its span
@@ -518,12 +530,7 @@ impl PageCovers {
                 // Replacement text says nothing of which glyph each
                 // character stands for: a mark over one of the span's
                 // glyphs, where it lies and in its own paint, takes it all.
-                let covered = glyphs.iter().any(|glyph| {
-                    self.covers.iter().any(|cover| {
-                        hides_glyph(cover.hides, glyph, item)
-                            && holds_glyph(&frame, cover.area, glyph)
-                    })
-                });
+                let covered = self.holds_any_glyph(item, &frame, glyphs);
                 return Some(vec![Word {
                     start: 0,
                     end: chars.len(),
@@ -1389,19 +1396,36 @@ pub(super) fn split_covered_words(
         return vec![false; n];
     }
     debug_assert!(clips.len() == n && replaced_text.len() == n && runs.len() == n);
+    // A run is placed, framed and measured by the glyphs `main` measured
+    // for it, as `main` did; the others are only held (see
+    // `GlyphBox::only_adds`), and a run that has nothing else has none.
+    let split: HashMap<usize, (Vec<GlyphBox>, Vec<GlyphBox>)> = glyphs
+        .iter()
+        .filter(|(_, list)| list.iter().any(|glyph| glyph.only_adds))
+        .map(|(&index, list)| {
+            let (extra, main) = list.iter().cloned().partition(|glyph| glyph.only_adds);
+            (index, (main, extra))
+        })
+        .collect();
+    let main_glyphs = |index: usize| -> Option<&[GlyphBox]> {
+        match split.get(&index) {
+            Some((main, _)) => (!main.is_empty()).then_some(main.as_slice()),
+            None => glyphs.get(&index).map(Vec::as_slice),
+        }
+    };
     // Where each run's characters lie along its baseline, when its glyphs
     // were measured and its text is still theirs.
     let frames: Vec<Frame> = items
         .iter()
         .enumerate()
-        .map(|(index, item)| Frame::of(item, glyphs.get(&index).map(Vec::as_slice)))
+        .map(|(index, item)| Frame::of(item, main_glyphs(index)))
         .collect();
     let places: Vec<Option<Vec<[f32; 2]>>> = items
         .iter()
         .enumerate()
         .zip(replaced_text.iter())
         .map(|((index, item), &replaced)| {
-            let glyphs = glyphs.get(&index).filter(|_| !replaced)?;
+            let glyphs = main_glyphs(index).filter(|_| !replaced)?;
             let frame = frames[index];
             if frame.is_page() {
                 return char_boxes(&item.text, glyphs);
@@ -1428,7 +1452,7 @@ pub(super) fn split_covered_words(
             Layout::of(
                 item,
                 frames[index],
-                glyphs.get(&index).map(Vec::as_slice),
+                main_glyphs(index),
                 places[index].as_deref(),
                 run.reads_back(),
             )
@@ -1439,12 +1463,19 @@ pub(super) fn split_covered_words(
         .enumerate()
         .zip(replaced_text.iter())
         .map(|((index, item), &one_word)| {
-            covers.covered_words(
-                item,
-                one_word,
-                &layouts[index],
-                glyphs.get(&index).map(Vec::as_slice),
-            )
+            let words =
+                covers.covered_words(item, one_word, &layouts[index], main_glyphs(index))?;
+            // A judged span goes whole under a mark that holds any glyph
+            // it painted, those measured besides `main`'s included.
+            let extra = split.get(&index).map_or(&[][..], |(_, extra)| extra);
+            if one_word && covers.holds_any_glyph(item, &frames[index], extra) {
+                return Some(vec![Word {
+                    start: 0,
+                    end: item.text.chars().count(),
+                    covered: true,
+                }]);
+            }
+            Some(words)
         })
         .collect();
     if verdicts
@@ -1859,6 +1890,7 @@ mod tests {
             up: [0.0, 10.0],
             paint: None,
             shrunk: None,
+            only_adds: false,
         }
     }
 
@@ -1885,6 +1917,7 @@ mod tests {
             up: [0.0, 10.0],
             paint: Some(black),
             shrunk: None,
+            only_adds: false,
         });
         // A black highlight tight over the digits' line takes it all.
         let digits = covers(&[([99.0, 667.0, 123.0, 681.0], Hides::LowContrast([0, 0, 0]))]);

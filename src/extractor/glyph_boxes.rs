@@ -56,6 +56,12 @@ pub(crate) struct GlyphBox {
     /// font's `/FontBBox` says nothing of one glyph's own `d1` box, which
     /// may stand taller, so the shrunk glyph is only judged as well.
     pub(crate) shrunk: Option<(f32, [f32; 2])>,
+    /// Measured besides the glyphs `main` measured for its span: a cell
+    /// of a font that may be written top to bottom, or a glyph, measured
+    /// left to right, of a font whose `/WMode` is not 0, which `main`
+    /// estimated instead. A mark that holds it takes the span, but the
+    /// span's frame, extent and places keep to `main`'s glyphs.
+    pub(crate) only_adds: bool,
     pub(crate) paint: Option<RunPaint>,
 }
 
@@ -123,6 +129,8 @@ struct Baseline {
     /// `em` and `up` at the size the glyphs render, when the font's scale
     /// shrinks them.
     shrunk: Option<(f32, [f32; 2])>,
+    /// Whether the glyphs are measured besides `main`'s.
+    only_adds: bool,
     paint: Option<RunPaint>,
 }
 
@@ -157,6 +165,7 @@ impl Baseline {
             em,
             up,
             shrunk,
+            only_adds: false,
             paint,
         }
     }
@@ -181,6 +190,7 @@ impl Baseline {
             em: self.em,
             up: self.up,
             shrunk: self.shrunk,
+            only_adds: self.only_adds,
             paint: self.paint,
         }
     }
@@ -268,6 +278,12 @@ impl<'a> GlyphPen<'a> {
         }
     }
 
+    /// The pen with each glyph measured besides `main`'s.
+    fn only_adding(mut self) -> Self {
+        self.line.only_adds = true;
+        self
+    }
+
     /// The pen with each glyph's box carrying `paint`.
     pub(crate) fn painted(mut self, paint: RunPaint) -> Self {
         self.line.paint = Some(paint);
@@ -317,10 +333,13 @@ impl<'a> GlyphPen<'a> {
 }
 
 /// Append the boxes of the `codes` glyphs `raw` paints under an ActualText
-/// span, each in `paint`: measured when `font` has width metrics (left to
-/// right, and when it may be written top to bottom down the page from
-/// `offset` as well, see [`vertical_glyphs`]), else an equal share of
-/// `advance_ts`, the show's estimated advance (see [`estimate_glyphs`]).
+/// span, each in `paint`: measured left to right when `font` has width
+/// metrics and `main` measured it, else an equal share of `advance_ts`,
+/// the show's estimated advance (see [`estimate_glyphs`]). Besides those,
+/// as `main` had them, a font with width metrics also has its glyphs
+/// measured left to right whatever its `/WMode`, and down the page from
+/// `offset` when it may be written top to bottom (see [`vertical_glyphs`]),
+/// boxes that only add (see [`GlyphBox::only_adds`]).
 /// `spacing` is `Tc` and `Tw`; the glyphs stand at `size` as `stand` says.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn record_span_show(
@@ -336,24 +355,31 @@ pub(crate) fn record_span_show(
     offset: [f32; 2],
     out: &mut Vec<GlyphBox>,
 ) {
-    if let Some(font) = font.filter(|font| font.vertical.is_some()) {
-        let line = ((size, stand), combined, horizontal_scale, paint);
-        vertical_glyphs(font, raw, line, (offset, spacing[0]), out);
-        let pen = GlyphPen::new(font, size, stand, spacing, combined, horizontal_scale);
-        pen.painted(paint).measure(raw, 0.0, None, out);
-        return;
-    }
-    match font.map(|font| GlyphPen::new(font, size, stand, spacing, combined, horizontal_scale)) {
-        Some(pen) => pen.painted(paint).measure(raw, 0.0, None, out),
-        None => estimate_glyphs(
+    let estimate = |out: &mut Vec<GlyphBox>| {
+        let line = (size, stand);
+        estimate_glyphs(
             codes,
             advance_ts,
-            (size, stand),
+            line,
             combined,
             horizontal_scale,
             paint,
             out,
-        ),
+        )
+    };
+    let Some(font) = font else {
+        return estimate(out);
+    };
+    let pen = GlyphPen::new(font, size, stand, spacing, combined, horizontal_scale).painted(paint);
+    if font.wmode == 0 {
+        pen.measure(raw, 0.0, None, out);
+    } else {
+        estimate(out);
+        pen.only_adding().measure(raw, 0.0, None, out);
+    }
+    if font.vertical.is_some() {
+        let line = ((size, stand), combined, horizontal_scale, paint);
+        vertical_glyphs(font, raw, line, (offset, spacing[0]), out);
     }
 }
 
@@ -496,7 +522,8 @@ fn vertical_glyphs(
         let mut cell = *combined;
         cell[4] += left * combined[0] + baseline * combined[2];
         cell[5] += left * combined[1] + baseline * combined[3];
-        let line = Baseline::new(size, stand, &cell, horizontal_scale, Some(paint));
+        let mut line = Baseline::new(size, stand, &cell, horizontal_scale, Some(paint));
+        line.only_adds = true;
         out.push(line.glyph(String::new(), 0.0, across));
         pen += down - char_spacing;
     }
@@ -589,6 +616,7 @@ mod tests {
             is_cid: false,
             units_scale: 0.001,
             vertical: None,
+            wmode: 0,
         }
     }
 
@@ -708,6 +736,7 @@ mod tests {
             up: [0.0, 10.0],
             paint: None,
             shrunk: None,
+            only_adds: false,
         }
     }
 
