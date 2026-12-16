@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, HashMap};
 use super::content_stream::{estimated_string_advance_ts, PendingSpace};
 use super::fonts::{
     build_font_encodings, build_font_kinds, build_font_widths, build_type3_scales,
-    build_type3_y_flips, compute_string_width_ts, extract_text_from_operand,
+    build_type3_y_flips, build_upright_fonts, compute_string_width_ts, extract_text_from_operand,
     get_font_file2_obj_num, get_operand_bytes, CMapDecisionCache, FontStyleCache,
 };
 use super::geometry::{
@@ -424,6 +424,7 @@ fn extract_form_xobject_text_inner(
     let font_kinds = build_font_kinds(&form_fonts);
     let type3_scales = build_type3_scales(doc, &form_fonts);
     let type3_y_flips = build_type3_y_flips(doc, &form_fonts);
+    let upright_fonts = build_upright_fonts(doc, &form_fonts);
 
     // Build font base names and ToUnicode refs for the form
     let mut font_base_names: HashMap<String, String> = HashMap::new();
@@ -1025,7 +1026,7 @@ fn extract_form_xobject_text_inner(
                                             &current_font,
                                             &type3_scales,
                                             &type3_y_flips,
-                                            &paintable_fonts,
+                                            &upright_fonts,
                                         ),
                                         [char_spacing, word_spacing],
                                         &combined,
@@ -1458,7 +1459,7 @@ fn extract_form_xobject_text_inner(
                                                     &current_font,
                                                     &type3_scales,
                                                     &type3_y_flips,
-                                                    &paintable_fonts,
+                                                    &upright_fonts,
                                                 ),
                                                 [char_spacing, word_spacing],
                                                 &glyph_origin,

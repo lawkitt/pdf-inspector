@@ -16,8 +16,9 @@ use std::collections::HashMap;
 
 use super::fonts::{
     build_font_encodings, build_font_kinds, build_font_widths, build_type3_scales,
-    build_type3_y_flips, compute_string_width_ts, extract_text_from_operand, font_style,
-    get_font_file2_obj_num, get_operand_bytes, CMapDecisionCache, FontStyle, FontStyleCache,
+    build_type3_y_flips, build_upright_fonts, compute_string_width_ts, extract_text_from_operand,
+    font_style, get_font_file2_obj_num, get_operand_bytes, CMapDecisionCache, FontStyle,
+    FontStyleCache,
 };
 use super::geometry::{
     advanced_tm, estimated_advance_for_glyphs, estimated_advance_ts, normalize_degrees,
@@ -738,6 +739,7 @@ pub(crate) fn extract_page_text_items_with_options(
     let font_kinds = build_font_kinds(&fonts);
     let type3_scales = build_type3_scales(doc, &fonts);
     let type3_y_flips = build_type3_y_flips(doc, &fonts);
+    let upright_fonts = build_upright_fonts(doc, &fonts);
 
     // Build maps of font resource names to their base font names and ToUnicode object refs
     let mut font_base_names: std::collections::HashMap<String, String> =
@@ -1324,7 +1326,7 @@ pub(crate) fn extract_page_text_items_with_options(
                                             &current_font,
                                             &type3_scales,
                                             &type3_y_flips,
-                                            &paintable_fonts,
+                                            &upright_fonts,
                                         ),
                                     ),
                                     [char_spacing, word_spacing],
@@ -1451,7 +1453,7 @@ pub(crate) fn extract_page_text_items_with_options(
                                             &current_font,
                                             &type3_scales,
                                             &type3_y_flips,
-                                            &paintable_fonts,
+                                            &upright_fonts,
                                         ),
                                         [char_spacing, word_spacing],
                                         &combined,
@@ -1880,7 +1882,7 @@ pub(crate) fn extract_page_text_items_with_options(
                                                     &current_font,
                                                     &type3_scales,
                                                     &type3_y_flips,
-                                                    &paintable_fonts,
+                                                    &upright_fonts,
                                                 ),
                                             ),
                                             [char_spacing, word_spacing],
@@ -1979,7 +1981,7 @@ pub(crate) fn extract_page_text_items_with_options(
                                                     &current_font,
                                                     &type3_scales,
                                                     &type3_y_flips,
-                                                    &paintable_fonts,
+                                                    &upright_fonts,
                                                 ),
                                                 [char_spacing, word_spacing],
                                                 &glyph_origin,
@@ -2343,7 +2345,7 @@ pub(crate) fn extract_page_text_items_with_options(
                                     &current_font,
                                     &type3_scales,
                                     &type3_y_flips,
-                                    &paintable_fonts,
+                                    &upright_fonts,
                                 ),
                             ),
                             [char_spacing, word_spacing],
@@ -2445,7 +2447,7 @@ pub(crate) fn extract_page_text_items_with_options(
                                             &current_font,
                                             &type3_scales,
                                             &type3_y_flips,
-                                            &paintable_fonts,
+                                            &upright_fonts,
                                         ),
                                         [char_spacing, word_spacing],
                                         &combined,
