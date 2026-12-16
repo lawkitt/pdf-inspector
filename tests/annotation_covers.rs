@@ -702,3 +702,38 @@ fn a_mark_through_the_middle_of_an_oblique_word_takes_it() {
     );
     assert_eq!(hidden, 1, "{md}");
 }
+
+#[test]
+fn a_mark_over_turned_digits_of_a_type3_font_turned_over_takes_the_span() {
+    // The span starts upright; its digits, in a font whose matrix turns
+    // its glyphs over, read up the margin through a mirrored matrix and
+    // stand at x 528..543, under the mark.
+    let pdf = pdf(
+        &format!(
+            "BT /F1 12 Tf 0 g {LEFT} 600 Td /Span << /ActualText (Flip:1357) >> BDC \
+             (Flip:) Tj /F5 12 Tf 0 1 1 0 540 300 Tm (1357) Tj EMC ET"
+        ),
+        &[],
+        vec![redact([527.0, 299.0, 544.0, 330.0])],
+    );
+    let (md, hidden) = read(&pdf);
+    assert_left_out(&md, &["Flip", "1357"]);
+    assert_eq!(hidden, 1, "{md}");
+}
+
+#[test]
+fn a_mark_over_upside_down_digits_of_an_upright_span_takes_the_span() {
+    // The span starts upright; its digits hang upside down under the
+    // baseline at y 400, at y 388..403, under the mark.
+    let pdf = pdf(
+        &format!(
+            "BT /F1 12 Tf 0 g {LEFT} 600 Td /Span << /ActualText (Upside:1234) >> BDC \
+             (Upside:) Tj -1 0 0 -1 300 400 Tm (1234) Tj EMC ET"
+        ),
+        &[],
+        vec![redact([270.0, 388.0, 301.0, 403.0])],
+    );
+    let (md, hidden) = read(&pdf);
+    assert_left_out(&md, &["Upside", "1234"]);
+    assert_eq!(hidden, 1, "{md}");
+}
