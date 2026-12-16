@@ -91,9 +91,11 @@ version and date. Earlier releases are described in their
   and `Tw` in force where it is invoked, and word spacing no longer
   applies to a two-byte code 32 (lawkitt/mdoc#1863). A run set at an angle
   (a margin name up the page, a stamp at 30°) is judged by the same rules
-  along its own baseline, its words and glyphs turned rectangles; one whose
-  place cannot be found from its glyphs or its box goes whole when a mark
-  touches its box (lawkitt/mdoc#1874). `include_invisible` does
+  along its own baseline, its words and glyphs turned rectangles: along
+  the way its pen moved when its glyphs were measured, else at its angle,
+  as one word. One whose place cannot be found from its glyphs or its box
+  goes whole when a mark touches its box, and an ActualText glyph is
+  judged where it stands (lawkitt/mdoc#1874). `include_invisible` does
   not bring covered words back. A form field's value under such a mark is
   left out the same way, and a page with more covering marks than are read
   is covered whole. Rules ported from PdfCraft's audit

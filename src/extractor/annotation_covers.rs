@@ -71,9 +71,10 @@
 //! (a box that is not that of such a rectangle, an em that is not a size)
 //! is judged whole: it is covered when a mark that hides its ink touches
 //! its box. One set within half a degree of upright is judged as upright.
-//! A turned run whose glyphs were not measured, and that runs too near the
-//! page's y axis to tell which way it reads, is judged as one word: it is
-//! covered when a mark holds half of any of its characters' shares.
+//! A turned run whose glyphs were not measured cannot say which way it
+//! reads (`rotation` says how a mirrored run's glyphs stand, and a form's
+//! runs do not record it), so it is judged as one word: it is covered when
+//! a mark holds half of any of its characters' shares.
 //!
 //! A run narrower than [`MIN_EM_PER_CHAR`] of its height per character
 //! cannot place its words: a `TJ` that moves the pen back over what it
