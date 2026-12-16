@@ -8,10 +8,11 @@
 //! its oracle.
 //!
 //! Every fixture is synthetic: made-up words in the non-embedded
-//! Helvetica, so no fixture holds a real name. Each case line is three
-//! runs, a lead word, the case's word and a tail word, so every hidden word
-//! is a stretch of its own between kept words; under each page's cases a
-//! paragraph of ordinary text keeps the page a text page.
+//! Helvetica (and digits in a drawn Type3 font), so no fixture holds a
+//! real name. Each case line is three runs, a lead word, the case's word
+//! and a tail word, so every hidden word is a stretch of its own between
+//! kept words; under each page's cases a paragraph of ordinary text keeps
+//! the page a text page.
 //!
 //! Regenerate with `cargo run --example annotation_cover_fixtures`. The
 //! output is deterministic (no timestamps, no document ID; only the drawn
@@ -110,6 +111,8 @@ struct Page {
     content: String,
     annots: Vec<Dictionary>,
     xobjects: Dictionary,
+    /// Fonts besides `/F1`.
+    fonts: Dictionary,
     lines: usize,
     filler: bool,
     rotate: Option<i64>,
@@ -136,6 +139,7 @@ impl Page {
             content: String::new(),
             annots: Vec::new(),
             xobjects: Dictionary::new(),
+            fonts: Dictionary::new(),
             lines: 0,
             filler: true,
             rotate: None,
@@ -906,6 +910,116 @@ fn cover_actual_text() -> Fixture {
     }
 }
 
+/// Case 6 under `/ActualText`, in a Type3 font whose matrix renders its
+/// glyphs a tenth of the `Tf` size (`/FontMatrix` y 0.001, glyph box 100
+/// units high): at `110 Tf` its digits stand `SIZE` high, and a mark tight
+/// over them takes the span, as one over Helvetica's does; a sliver over
+/// under half of the first digit takes none (lawkitt/mdoc#1877).
+fn cover_type3_scale(doc: &mut Document) -> Fixture {
+    let mut page = Page::new();
+    page.fonts.set("F2", add_type3_digits(doc));
+    let lines: [(&str, &str, &str, bool); 2] = [
+        ("Badge:", "5678", "typethreetaila", true),
+        ("Locker:", "2468", "typethreetailb", false),
+    ];
+    for (lead, digits, tail, covered) in lines {
+        let y = page.next_y();
+        let digit_width = TYPE3_ADVANCE * 0.001 * 10.0 * SIZE;
+        let x_digits = LEFT + text_width(lead);
+        let x_tail = x_digits + digit_width * digits.len() as f32 + GAP;
+        page.content.push_str(&format!(
+            "BT 0 g {LEFT} {y} Td /Span << /ActualText ({lead}{digits}) >> BDC \
+             /F1 {SIZE} Tf ({lead}) Tj /F2 {} Tf ({digits}) Tj EMC ET\n",
+            10.0 * SIZE
+        ));
+        page.run(x_tail, y, tail, BLACK_TEXT);
+        let mark = if covered {
+            grow(
+                [
+                    x_digits,
+                    y,
+                    x_digits + digit_width * digits.len() as f32,
+                    y + SIZE,
+                ],
+                1.0,
+            )
+        } else {
+            [
+                x_digits,
+                y - 0.25 * SIZE - 3.0,
+                x_digits + 0.25 * digit_width,
+                y + SIZE + 3.0,
+            ]
+        };
+        page.annots.push(annot("Redact", mark, dictionary! {}));
+        let lead_word = lead.to_lowercase().replace(':', "");
+        if covered {
+            page.expect_in(&[tail]);
+            page.expected_out.extend([lead_word, digits.to_string()]);
+            page.hidden += 1;
+        } else {
+            page.visible_case(&[&lead_word, digits, tail]);
+        }
+    }
+    Fixture {
+        file: "cover_type3_scale.pdf",
+        cases: "6",
+        title: "A mark over an ActualText span in a scaled Type3 font",
+        pages: vec![page],
+    }
+}
+
+/// A Type3 glyph's advance and box width, in glyph units.
+const TYPE3_ADVANCE: f32 = 60.0;
+
+/// A Type3 font of the digits, each a filled box `TYPE3_ADVANCE` across
+/// and 100 units high, whose matrix renders a glyph unit 0.001 of the
+/// size: a tenth of an em high.
+fn add_type3_digits(doc: &mut Document) -> Object {
+    let names = [
+        "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
+    ];
+    let advance = TYPE3_ADVANCE as i64;
+    let mut procs = Dictionary::new();
+    for name in names {
+        let glyph = doc.add_object(Object::Stream(
+            Stream::new(
+                dictionary! {},
+                format!("{advance} 0 0 0 {advance} 100 d1 0 0 {advance} 100 re f").into_bytes(),
+            )
+            .with_compression(false),
+        ));
+        procs.set(name, glyph);
+    }
+    let mut differences: Vec<Object> = vec![48.into()];
+    differences.extend(names.iter().map(|&name| Object::Name(name.into())));
+    let to_unicode = doc.add_object(Object::Stream(
+        Stream::new(
+            dictionary! {},
+            b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap \
+/CMapName /Digits-UCS def /CMapType 2 def \
+1 begincodespacerange <00> <FF> endcodespacerange \
+1 beginbfrange <30> <39> <0030> endbfrange \
+endcmap CMapName currentdict /CMap defineresource pop end end"
+                .to_vec(),
+        )
+        .with_compression(false),
+    ));
+    Object::Reference(doc.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type3",
+        "FontMatrix" => nums(&[0.001, 0.0, 0.0, 0.001, 0.0, 0.0]),
+        "FontBBox" => vec![0.into(), 0.into(), advance.into(), 100.into()],
+        "CharProcs" => procs,
+        "Encoding" => dictionary! { "Type" => "Encoding", "Differences" => differences },
+        "FirstChar" => 48,
+        "LastChar" => 57,
+        "Widths" => vec![Object::Integer(advance); 10],
+        "ToUnicode" => to_unicode,
+        "Resources" => dictionary! {},
+    }))
+}
+
 /// Dots per inch of the drawn scan.
 const SCAN_DPI: f32 = 200.0;
 
@@ -1436,12 +1550,14 @@ fn write(build: impl FnOnce(&mut Document, &Object) -> Fixture, dir: &Path) -> V
                 Object::Reference(id)
             })
             .collect();
+        let mut fonts = dictionary! { "F1" => font.clone() };
+        fonts.extend(&page.fonts);
         let mut dict = dictionary! {
             "Type" => "Page",
             "Parent" => Object::Reference(pages_id),
             "MediaBox" => nums(&[0.0, 0.0, PAGE_WIDTH, PAGE_HEIGHT]),
             "Resources" => dictionary! {
-                "Font" => dictionary! { "F1" => font.clone() },
+                "Font" => fonts,
                 "XObject" => page.xobjects.clone(),
             },
             "Contents" => Object::Reference(content),
@@ -1537,6 +1653,7 @@ fn main() {
         write(|_, _| cover_proportional_run(), &dir),
         write(|_, _| cover_actual_text(), &dir),
         write(|_, _| cover_turned_run(), &dir),
+        write(|doc, _| cover_type3_scale(doc), &dir),
     ];
     let expected = json!({
         "generator": "examples/annotation_cover_fixtures.rs",
