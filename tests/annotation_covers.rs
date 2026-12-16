@@ -73,7 +73,8 @@ fn width(text: &str, tc: f32) -> f32 {
 /// CMap named `TestCustom-V`, none of Adobe's, `/F22` the `/F19` font's
 /// descendant under `Identity-V`, `/F23` the `/F10` font with an embedded
 /// CMap whose dictionary gives its `/WMode` as a name, `/F24` the `/F4`
-/// font with glyphs 600 units wide, `/G#FE` and
+/// font with glyphs 600 units wide, `/F25` the `/F10` font with code 5 of
+/// no width, `/G#FE` and
 /// `/K#FF` the `/F12` font and `/G#FF` and `/K#FE` the `/F1` font, `/H#FE`
 /// the `/F1` font and `/H#FF` the `/F5` font, the graphics states `/GS12`
 /// and `/GS5` setting the `/F12` and `/F5` fonts at 12, `/GS5S` the
@@ -364,12 +365,18 @@ endcmap CMapName currentdict /CMap defineresource pop end end"
         "ToUnicode" => to_unicode,
     });
     let f24 = type3_digits(&mut doc, 0.001, 100, 600);
+    let mut no_width_cid = doc.get_dictionary(vertical_cid).unwrap().clone();
+    no_width_cid.set("W", vec![5.into(), vec![0.into()].into()]);
+    let no_width_cid = doc.add_object(no_width_cid);
+    let mut f25 = doc.get_dictionary(f10).unwrap().clone();
+    f25.set("DescendantFonts", vec![no_width_cid.into()]);
+    let f25 = doc.add_object(f25);
     let mut fonts = dictionary! {
         "F1" => f1, "F2" => f2, "F3" => f3, "F4" => f4, "F5" => f5, "F6" => f6,
         "F7" => f7, "F8" => f8, "F9" => f9, "F10" => f10, "F11" => f11, "F12" => f12,
         "F13" => f13, "F14" => f14, "F15" => f15, "F16" => f16, "F17" => f17, "F18" => f18,
         "F19" => f19, "F20" => f20, "F21" => f21, "F22" => f22,
-        "F23" => f23, "F24" => f24,
+        "F23" => f23, "F24" => f24, "F25" => f25,
     };
     // Names whose bytes are no UTF-8, pairs that read the same once
     // decoded: `/G#FE` and `/G#FF`, `/K#FE` and `/K#FF`, `/H#FE` and `/H#FF`.
@@ -1829,4 +1836,25 @@ fn a_mark_over_a_turned_run_of_a_type3_font_its_scale_shrank_takes_it() {
         .map(|(deg, at, edge, _)| (deg, at, edge))
         .collect();
     assert!(leaked.is_empty(), "\"4321\" leaked at {leaked:?}");
+}
+
+#[test]
+fn a_mark_over_an_upright_show_after_a_turned_glyph_of_no_width_takes_its_span() {
+    // A span whose first show is a glyph of no width, turned 30°, in a
+    // font that may be written top to bottom, and whose next show is
+    // sheared or upright: the run is placed by that show, as on `main`
+    // (lawkitt/pdf-inspector#36, privacy re-read of b94c86c).
+    let turned = "/F25 12 Tf 0.8660254 0.5 -0.5 0.8660254 300 400 Tm <0005> Tj";
+    for (matrix, mark) in [
+        ("1 0 1 1", [400.0, 405.0, 407.2, 420.0]),
+        ("1 0 0 1", [400.0, 388.0, 407.2, 395.49997]),
+    ] {
+        let content = format!(
+            "BT 0 g /Span << /ActualText (4321) >> BDC {turned} \
+             /F1 12 Tf {matrix} 400 400 Tm (4321) Tj EMC ET"
+        );
+        let (md, hidden) = read(&pdf(&content, &[], vec![redact(mark)]));
+        assert_left_out(&md, &["4321"]);
+        assert_eq!(hidden, 1, "{matrix}: {md}");
+    }
 }

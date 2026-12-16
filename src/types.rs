@@ -185,8 +185,15 @@ pub(crate) struct FontWidthInfo {
     /// page: one whose CMap is a name ending in `V`, or which may be drawn
     /// so; `None` for one written left to right. A viewer may draw such a
     /// font left to right as well (`main` did), so a span's glyphs are
-    /// judged both ways and a plain run's left to right.
+    /// judged both ways and a plain run's left to right, unless `wmode`
+    /// says `main` measured none.
     pub(crate) vertical: Option<VerticalMetrics>,
+    /// The `/WMode` of a Type0 font's own dictionary, as `main` read it:
+    /// an integer, 0 when there is none. `main` measured no glyphs of a
+    /// font whose `/WMode` is not 0: a plain run in one has none measured
+    /// here either, and a span's are estimated, as there, the glyphs it
+    /// measures besides only adding (see `GlyphBox::only_adds`).
+    pub(crate) wmode: u8,
 }
 
 /// The advances down the page of a font written top to bottom, in font

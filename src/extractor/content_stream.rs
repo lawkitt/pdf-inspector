@@ -1477,16 +1477,19 @@ pub(crate) fn extract_page_text_items_with_options(
                             if let (true, Some(raw), Some(pen)) = (
                                 measure_glyphs,
                                 get_operand_bytes(&op.operands[0]),
-                                font_widths.get(&current_font).map(|font| {
-                                    GlyphPen::new(
-                                        font,
-                                        current_font_size,
-                                        GlyphStand::of(&current_font, &type3_scales),
-                                        [char_spacing, word_spacing],
-                                        &combined,
-                                        horizontal_scale,
-                                    )
-                                }),
+                                font_widths
+                                    .get(&current_font)
+                                    .filter(|font| font.wmode == 0)
+                                    .map(|font| {
+                                        GlyphPen::new(
+                                            font,
+                                            current_font_size,
+                                            GlyphStand::of(&current_font, &type3_scales),
+                                            [char_spacing, word_spacing],
+                                            &combined,
+                                            horizontal_scale,
+                                        )
+                                    }),
                             ) {
                                 // Decoded code by code on a copy of the CMap decisions, so
                                 // the text extracted is what it would be without the marks.
@@ -2014,7 +2017,7 @@ pub(crate) fn extract_page_text_items_with_options(
                                     if let (true, Some(raw), Some(pen)) = (
                                         measure_glyphs,
                                         get_operand_bytes(element),
-                                        font_info.map(|font| {
+                                        font_info.filter(|font| font.wmode == 0).map(|font| {
                                             GlyphPen::new(
                                                 font,
                                                 current_font_size,
@@ -2479,16 +2482,19 @@ pub(crate) fn extract_page_text_items_with_options(
                             if let (true, Some(raw), Some(pen)) = (
                                 measure_glyphs,
                                 get_operand_bytes(show_operand),
-                                font_widths.get(&current_font).map(|font| {
-                                    GlyphPen::new(
-                                        font,
-                                        current_font_size,
-                                        GlyphStand::of(&current_font, &type3_scales),
-                                        [char_spacing, word_spacing],
-                                        &combined,
-                                        horizontal_scale,
-                                    )
-                                }),
+                                font_widths
+                                    .get(&current_font)
+                                    .filter(|font| font.wmode == 0)
+                                    .map(|font| {
+                                        GlyphPen::new(
+                                            font,
+                                            current_font_size,
+                                            GlyphStand::of(&current_font, &type3_scales),
+                                            [char_spacing, word_spacing],
+                                            &combined,
+                                            horizontal_scale,
+                                        )
+                                    }),
                             ) {
                                 // Decoded code by code on a copy of the CMap decisions, so
                                 // the text extracted is what it would be without the marks.

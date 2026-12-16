@@ -501,6 +501,7 @@ fn base14_fallback_widths(
         is_cid: false,
         units_scale: 0.001,
         vertical: None,
+        wmode: 0,
     })
 }
 
@@ -608,6 +609,7 @@ pub(crate) fn parse_simple_font_widths(
         is_cid: false,
         units_scale,
         vertical: None,
+        wmode: 0,
     })
 }
 
@@ -659,6 +661,14 @@ pub(crate) fn parse_type0_widths(
         });
 
     let vertical = may_write_down(doc, font_dict).then(|| vertical_metrics(doc, cid_font_dict));
+    let wmode = font_dict
+        .get(b"WMode")
+        .ok()
+        .and_then(|o| match o {
+            Object::Integer(n) => Some(*n as u8),
+            _ => None,
+        })
+        .unwrap_or(0);
 
     Some(FontWidthInfo {
         widths,
@@ -667,6 +677,7 @@ pub(crate) fn parse_type0_widths(
         is_cid: true,
         units_scale: 0.001, // CID fonts use standard 1000-unit system
         vertical,
+        wmode,
     })
 }
 
@@ -3844,6 +3855,7 @@ mod tests {
                 is_cid: true,
                 units_scale: 0.001,
                 vertical: None,
+                wmode: 0,
             },
         );
         widths
@@ -4963,6 +4975,7 @@ mod tests {
             is_cid,
             units_scale: 0.001,
             vertical: None,
+            wmode: 0,
         }
     }
 
