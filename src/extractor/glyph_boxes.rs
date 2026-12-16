@@ -55,9 +55,6 @@ pub(crate) struct GlyphBox {
     /// box, which may stand taller.
     pub(crate) nominal: Option<(f32, [f32; 2])>,
     pub(crate) paint: Option<RunPaint>,
-    /// Whether the glyph surely stands on the side of `up`: not when its
-    /// font is not upright ([`GlyphStand::upright`]).
-    pub(crate) side_known: bool,
 }
 
 /// The glyph boxes of the items that carry them, by item index.
@@ -87,46 +84,31 @@ pub(crate) struct GlyphStand {
     pub(crate) scale: f32,
     /// Whether the font's matrix turns its glyphs over.
     pub(crate) flipped: bool,
-    /// Whether the font's glyphs surely stand upright on a horizontal
-    /// baseline, on the side the text matrix and size say: a font
-    /// `fonts::build_upright_fonts` keeps, with no embedded program. Not
-    /// so for an embedded program (its own `/FontMatrix` may turn its
-    /// glyphs over, its outlines may lie under the baseline), a font with a
-    /// `/FontMatrix` of its own, a vertical font, a descriptor or
-    /// `/FontBBox` that cannot be read, a `/FontBBox` whose top is at most a
-    /// quarter em, or a Type3 font (lawkitt/pdf-inspector#36), and not so
-    /// for any font while a graphics state's `/Font` may have replaced the
-    /// one `Tf` set: from a `gs` whose state has one to the next `Tf`.
-    pub(crate) upright: bool,
 }
 
 impl GlyphStand {
-    /// An upright font that renders its glyphs at the `Tf` size.
+    /// A font that renders its glyphs at the `Tf` size.
     #[cfg(test)]
     pub(crate) const PLAIN: GlyphStand = GlyphStand {
         scale: 1.0,
         flipped: false,
-        upright: true,
     };
 
     /// How the glyphs of the font named `font` stand, from the Type3 fonts'
-    /// `scales` and `flips` and the `upright` fonts.
+    /// `scales` and `flips`.
     ///
     /// The scale comes from the whole font's `/FontBBox`, so a glyph may
     /// render smaller or larger than it says: one that says larger than
     /// the nominal em is judged at the nominal em, as before the scale, and
     /// one that says smaller is held at either em (lawkitt/pdf-inspector#36).
-    /// A font not known to be upright is judged on both sides.
     pub(crate) fn of(
         font: &str,
         scales: &HashMap<String, f32>,
         flips: &HashSet<String>,
-        upright: &HashSet<String>,
     ) -> GlyphStand {
         GlyphStand {
             scale: scales.get(font).copied().unwrap_or(1.0).min(1.0),
             flipped: flips.contains(font),
-            upright: upright.contains(font),
         }
     }
 }
@@ -147,7 +129,6 @@ struct Baseline {
     /// `em` and `up` at the `Tf` size, when the font's scale shrinks them.
     nominal: Option<(f32, [f32; 2])>,
     paint: Option<RunPaint>,
-    side_known: bool,
 }
 
 impl Baseline {
@@ -181,7 +162,6 @@ impl Baseline {
             up,
             nominal: (stand.scale.abs() < 1.0).then(|| stand_at(1.0)),
             paint,
-            side_known: stand.upright,
         }
     }
 
@@ -206,7 +186,6 @@ impl Baseline {
             up: self.up,
             nominal: self.nominal,
             paint: self.paint,
-            side_known: self.side_known,
         }
     }
 }
@@ -512,10 +491,6 @@ fn vertical_glyphs(
     ([across_from, down_from], char_spacing): ([f32; 2], f32),
     out: &mut Vec<GlyphBox>,
 ) {
-    let stand = GlyphStand {
-        upright: false,
-        ..stand
-    };
     // Text space down the page from `combined`'s origin, unscaled.
     let mut pen = -down_from;
     for (key, down) in vertical_advances(font, raw, size) {
@@ -741,7 +716,6 @@ mod tests {
             em: 10.0,
             up: [0.0, 10.0],
             paint: None,
-            side_known: true,
             nominal: None,
         }
     }

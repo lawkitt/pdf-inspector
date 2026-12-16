@@ -95,13 +95,10 @@
 //! of any one of the glyphs its span paints, each where it stands (a span
 //! may show glyphs at other angles than its first), at its `Tf` size or,
 //! where a Type3 font's matrix renders it smaller, at that size too, on
-//! the side of its baseline it stands on in a font with no embedded
-//! program, written left to right, whose font box reaches over a quarter
-//! em above the baseline, and on either side in every other font: a Type3
-//! font's matrix or an embedded program's may move its glyphs off the
-//! baseline or turn them over, and a vertical font hangs them under its
-//! pen (lawkitt/mdoc#1863, lawkitt/mdoc#1874, lawkitt/mdoc#1877,
-//! lawkitt/pdf-inspector#36);
+//! either side of its baseline: a Type3 font's matrix or an embedded
+//! program's may move its glyphs off the baseline or turn them over, and a
+//! vertical font hangs them under its pen (lawkitt/mdoc#1863,
+//! lawkitt/mdoc#1874, lawkitt/mdoc#1877, lawkitt/pdf-inspector#36);
 //! `/ActualText (Account:1234)` under a mark on the digits loses all of
 //! `Account:1234`. Leaving out too much is the safe side of a redaction. A
 //! span whose glyphs were not measured is judged by the same shares of its
@@ -1016,22 +1013,19 @@ fn glyph_along(frame: &Frame, glyph: &GlyphBox) -> [f32; 2] {
     [a.min(b), a.max(b)]
 }
 
-/// Whether `cover` holds half of what `glyph` paints, `frame` its run's: a
-/// quarter em under its baseline to an em over it, at the em it is judged
-/// at ([`GlyphStand`](super::glyph_boxes::GlyphStand)), on the side it
-/// stands on (its pen knows a show upside down in an upright span, and a
-/// Type3 font's matrix that turns its glyphs over), or on either side,
-/// the same turned over, when that side is not known for certain: in any
-/// font but an upright one with no embedded program
-/// (`fonts::build_upright_fonts`) that `Tf` set, not a graphics state's
-/// `/Font`. A Type3 font's matrix may move its
+/// Whether `cover` holds half of what `glyph` paints, `frame` its run's,
+/// on either side of its baseline: a quarter em under it to an em over
+/// it, or the same turned over, at the em it is judged at
+/// ([`GlyphStand`](super::glyph_boxes::GlyphStand)). Which side a glyph
+/// stands on is not known for certain: a Type3 font's matrix may move its
 /// glyphs off the baseline as well as turn them over (`[0.001 0 0 -0.001
 /// 0 1]` turns them over and lifts them an em, back over the baseline:
 /// lawkitt/pdf-inspector#36); an embedded program's own matrix may turn
 /// them over and its outlines may lie under the baseline; a vertical
-/// font's glyphs hang under the pen. An ActualText span goes whole, so a
-/// mark over either side of such a glyph takes it: leaving out too much
-/// is the safe side. A glyph its font's scale shrank is held at its `Tf`
+/// font's glyphs hang under the pen; a show may be upside down in an
+/// upright span. The one-sided rule waits on lawkitt/mdoc#1897. An
+/// ActualText span goes whole, so a mark over either side takes it:
+/// leaving out too much is the safe side. A glyph its font's scale shrank is held at its `Tf`
 /// size too, as a glyph's own `d1` box may stand taller than its font's
 /// `/FontBBox` says. A glyph on a baseline along x in an upright run is
 /// measured across its page box, as such a run's words are judged; one
@@ -1048,7 +1042,6 @@ fn holds_glyph(frame: &Frame, cover: [f32; 4], glyph: &GlyphBox) -> bool {
 /// [`holds_glyph`] at the em `glyph` carries.
 fn holds_glyph_at(frame: &Frame, cover: [f32; 4], glyph: &GlyphBox) -> bool {
     let [a, b] = glyph.baseline;
-    let (either, upright) = (!glyph.side_known, glyph.up[1] >= 0.0);
     // Along x: it moved along x, or, moving nowhere, stands up or down.
     let along_x = a[1] == b[1] && (a[0] != b[0] || glyph.up[0] == 0.0);
     if frame.is_page() && along_x {
@@ -1065,7 +1058,7 @@ fn holds_glyph_at(frame: &Frame, cover: [f32; 4], glyph: &GlyphBox) -> bool {
         } else {
             holds(cover, under)
         };
-        return ((either || upright) && holds(cover, over)) || ((either || !upright) && held_under);
+        return holds(cover, over) || held_under;
     }
     let Some(own) = Frame::of_glyph(glyph) else {
         let [a0, b0, a1, b1] = cover;
@@ -1075,7 +1068,7 @@ fn holds_glyph_at(frame: &Frame, cover: [f32; 4], glyph: &GlyphBox) -> bool {
     let base = own.place(glyph.baseline[0])[1];
     let em = glyph.up[0].hypot(glyph.up[1]);
     holds_in(&own, cover, [from, base - 0.25 * em, to, base + em])
-        || (either && holds_in(&own, cover, [from, base - em, to, base + 0.25 * em]))
+        || holds_in(&own, cover, [from, base - em, to, base + 0.25 * em])
 }
 
 /// [`holds`] for the stretch `[t0, s0, t1, s1]` of `frame`: on a turned
@@ -1851,7 +1844,6 @@ mod tests {
             em: 10.0,
             up: [0.0, 10.0],
             paint: None,
-            side_known: true,
             nominal: None,
         }
     }
@@ -1878,7 +1870,6 @@ mod tests {
             em: 10.0,
             up: [0.0, 10.0],
             paint: Some(black),
-            side_known: true,
             nominal: None,
         });
         // A black highlight tight over the digits' line takes it all.

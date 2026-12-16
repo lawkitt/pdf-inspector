@@ -16,9 +16,8 @@ use std::collections::HashMap;
 
 use super::fonts::{
     build_font_encodings, build_font_kinds, build_font_widths, build_type3_scales,
-    build_type3_y_flips, build_upright_fonts, compute_string_width_ts, extract_text_from_operand,
-    font_style, get_font_file2_obj_num, get_operand_bytes, CMapDecisionCache, FontStyle,
-    FontStyleCache,
+    build_type3_y_flips, compute_string_width_ts, extract_text_from_operand, font_style,
+    get_font_file2_obj_num, get_operand_bytes, CMapDecisionCache, FontStyle, FontStyleCache,
 };
 use super::geometry::{
     advanced_tm, estimated_advance_for_glyphs, estimated_advance_ts, normalize_degrees,
@@ -741,10 +740,6 @@ pub(crate) fn extract_page_text_items_with_options(
     let font_kinds = build_font_kinds(&fonts);
     let type3_scales = build_type3_scales(doc, &fonts);
     let type3_y_flips = build_type3_y_flips(doc, &fonts);
-    let upright_fonts = build_upright_fonts(doc, &fonts);
-    // While a graphics state's `/Font` may have replaced the font `Tf` set,
-    // no font is known to stand upright.
-    let no_upright_fonts = std::collections::HashSet::new();
 
     // Build maps of font resource names to their base font names and ToUnicode object refs
     let mut font_base_names: std::collections::HashMap<String, String> =
@@ -898,16 +893,12 @@ pub(crate) fn extract_page_text_items_with_options(
         text_rise: f32,
         text_leading: f32,
         current_font: String,
-        font_in_doubt: bool,
         current_font_size: f32,
     }
     let mut gstate_stack: Vec<SavedGraphicsState> = Vec::new();
 
     // Text state tracking
     let mut current_font = String::new();
-    // Whether a `gs` set the font since the last `Tf`: the font shown is
-    // then the state's, which `current_font` does not name.
-    let mut font_in_doubt = false;
     let mut current_font_size: f32 = 12.0;
     let mut text_leading: f32 = 0.0; // TL parameter (in text-space units)
     let mut char_spacing: f32 = 0.0; // Tc parameter (extra spacing per character, unscaled)
@@ -1057,7 +1048,6 @@ pub(crate) fn extract_page_text_items_with_options(
                     text_rise,
                     text_leading,
                     current_font: current_font.clone(),
-                    font_in_doubt,
                     current_font_size,
                 });
             }
@@ -1075,7 +1065,6 @@ pub(crate) fn extract_page_text_items_with_options(
                     text_rise = saved.text_rise;
                     text_leading = saved.text_leading;
                     current_font = saved.current_font;
-                    font_in_doubt = saved.font_in_doubt;
                     current_font_size = saved.current_font_size;
                 }
             }
@@ -1150,13 +1139,11 @@ pub(crate) fn extract_page_text_items_with_options(
                 in_text_block = false;
                 pending_word_gaps = None;
             }
-            "gs" => font_in_doubt |= paint_resources.sets_font(&op.operands),
             "Tf" => {
                 // Set font and size
                 if op.operands.len() >= 2 {
                     if let Ok(name) = op.operands[0].as_name() {
                         current_font = String::from_utf8_lossy(name).to_string();
-                        font_in_doubt = false;
                     }
                     if let Ok(size) = op.operands[1].as_f32() {
                         current_font_size = size;
@@ -1345,11 +1332,6 @@ pub(crate) fn extract_page_text_items_with_options(
                                             &current_font,
                                             &type3_scales,
                                             &type3_y_flips,
-                                            if font_in_doubt {
-                                                &no_upright_fonts
-                                            } else {
-                                                &upright_fonts
-                                            },
                                         ),
                                     ),
                                     [char_spacing, word_spacing],
@@ -1507,11 +1489,6 @@ pub(crate) fn extract_page_text_items_with_options(
                                             &current_font,
                                             &type3_scales,
                                             &type3_y_flips,
-                                            if font_in_doubt {
-                                                &no_upright_fonts
-                                            } else {
-                                                &upright_fonts
-                                            },
                                         ),
                                         [char_spacing, word_spacing],
                                         &combined,
@@ -1952,11 +1929,6 @@ pub(crate) fn extract_page_text_items_with_options(
                                                     &current_font,
                                                     &type3_scales,
                                                     &type3_y_flips,
-                                                    if font_in_doubt {
-                                                        &no_upright_fonts
-                                                    } else {
-                                                        &upright_fonts
-                                                    },
                                                 ),
                                             ),
                                             [char_spacing, word_spacing],
@@ -2062,11 +2034,6 @@ pub(crate) fn extract_page_text_items_with_options(
                                                     &current_font,
                                                     &type3_scales,
                                                     &type3_y_flips,
-                                                    if font_in_doubt {
-                                                        &no_upright_fonts
-                                                    } else {
-                                                        &upright_fonts
-                                                    },
                                                 ),
                                                 [char_spacing, word_spacing],
                                                 &glyph_origin,
@@ -2434,16 +2401,7 @@ pub(crate) fn extract_page_text_items_with_options(
                             w_ts_opt.unwrap_or(estimate_ts),
                             (
                                 current_font_size,
-                                GlyphStand::of(
-                                    &current_font,
-                                    &type3_scales,
-                                    &type3_y_flips,
-                                    if font_in_doubt {
-                                        &no_upright_fonts
-                                    } else {
-                                        &upright_fonts
-                                    },
-                                ),
+                                GlyphStand::of(&current_font, &type3_scales, &type3_y_flips),
                             ),
                             [char_spacing, word_spacing],
                             &combined,
@@ -2545,11 +2503,6 @@ pub(crate) fn extract_page_text_items_with_options(
                                             &current_font,
                                             &type3_scales,
                                             &type3_y_flips,
-                                            if font_in_doubt {
-                                                &no_upright_fonts
-                                            } else {
-                                                &upright_fonts
-                                            },
                                         ),
                                         [char_spacing, word_spacing],
                                         &combined,
