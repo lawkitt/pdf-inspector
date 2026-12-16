@@ -95,7 +95,8 @@ version and date. Earlier releases are described in their
   the way its pen moved when its glyphs were measured, else at its angle,
   as one word. One whose place cannot be found from its glyphs or its box
   goes whole when a mark touches its box, and an ActualText glyph is
-  judged where it stands (lawkitt/mdoc#1874). `include_invisible` does
+  judged where it stands, on either side of its baseline, as which side it
+  stands on is not always known (lawkitt/mdoc#1874). `include_invisible` does
   not bring covered words back. A form field's value under such a mark is
   left out the same way, and a page with more covering marks than are read
   is covered whole. Rules ported from PdfCraft's audit
