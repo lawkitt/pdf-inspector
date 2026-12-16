@@ -790,11 +790,12 @@ pub(crate) fn parse_type0_widths(
 
 /// How a Type0 font is written, as a viewer takes it from its CMap
 /// (lawkitt/pdf-inspector#36): `None` left to right; `Some(false)` top to
-/// bottom only, its encoding a CMap name ending in `-V` (`Identity-V`,
-/// `UniJIS-UCS2-V`); `Some(true)` either way, in doubt: an embedded CMap
-/// whose `/WMode` (in its dictionary or its program) is not 0, which uses
-/// a `-V` CMap, or which cannot be read, or a font dictionary with a
-/// `/WMode` other than 0, a key no viewer reads.
+/// bottom only, its encoding one of Adobe's predefined vertical CMaps
+/// ([`ADOBE_VERTICAL_CMAPS`]); `Some(true)` either way, in doubt: another
+/// name ending in `V`, an embedded CMap whose `/WMode` (in its dictionary
+/// or its program) is not 0, which uses a CMap whose name ends in `V`, or
+/// which cannot be read, or a font dictionary with a `/WMode` other than
+/// 0, a key no viewer reads.
 fn writing_mode(doc: &Document, font_dict: &lopdf::Dictionary) -> Option<bool> {
     let resolve = |o: &Object| match o {
         Object::Reference(r) => doc.get_object(*r).ok().cloned(),
@@ -807,24 +808,66 @@ fn writing_mode(doc: &Document, font_dict: &lopdf::Dictionary) -> Option<bool> {
             .and_then(|o| get_number(&o))
             .is_some_and(|mode| mode != 0.0)
     };
-    let in_doubt =
-        vertical_mode(font_dict)
-            || match font_dict.get(b"Encoding").ok().and_then(resolve) {
-                Some(Object::Name(name)) if name.ends_with(b"-V") => return Some(false),
-                Some(Object::Stream(cmap)) => vertical_mode(&cmap.dict)
+    let in_doubt = vertical_mode(font_dict)
+        || match font_dict.get(b"Encoding").ok().and_then(resolve) {
+            Some(Object::Name(name)) if ADOBE_VERTICAL_CMAPS.contains(&name.as_slice()) => {
+                return Some(false)
+            }
+            Some(Object::Name(name)) => name.ends_with(b"V"),
+            Some(Object::Stream(cmap)) => {
+                vertical_mode(&cmap.dict)
                     || cmap
                         .dict
                         .get(b"UseCMap")
                         .ok()
                         .and_then(resolve)
                         .is_some_and(
-                            |used| !matches!(used, Object::Name(name) if !name.ends_with(b"-V")),
+                            |used| !matches!(used, Object::Name(name) if !name.ends_with(b"V")),
                         )
-                    || cmap_program(&cmap).is_none_or(|program| cmap_writes_down(&program)),
-                _ => false,
-            };
+                    || cmap_program(&cmap).is_none_or(|program| cmap_writes_down(&program))
+            }
+            _ => false,
+        };
     in_doubt.then_some(true)
 }
+
+/// Adobe's predefined CMaps written top to bottom (ISO 32000-1, Table 118):
+/// a font encoded by one of these names is drawn down the page alone.
+const ADOBE_VERTICAL_CMAPS: &[&[u8]] = &[
+    b"Identity-V",
+    // Chinese (simplified)
+    b"GB-EUC-V",
+    b"GBpc-EUC-V",
+    b"GBK-EUC-V",
+    b"GBKp-EUC-V",
+    b"GBK2K-V",
+    b"UniGB-UCS2-V",
+    b"UniGB-UTF16-V",
+    // Chinese (traditional)
+    b"B5pc-V",
+    b"HKscs-B5-V",
+    b"ETen-B5-V",
+    b"ETenms-B5-V",
+    b"CNS-EUC-V",
+    b"UniCNS-UCS2-V",
+    b"UniCNS-UTF16-V",
+    // Japanese
+    b"90ms-RKSJ-V",
+    b"90msp-RKSJ-V",
+    b"Add-RKSJ-V",
+    b"EUC-V",
+    b"Ext-RKSJ-V",
+    b"V",
+    b"UniJIS-UCS2-V",
+    b"UniJIS-UCS2-HW-V",
+    b"UniJIS-UTF16-V",
+    // Korean
+    b"KSC-EUC-V",
+    b"KSCms-UHC-V",
+    b"KSCms-UHC-HW-V",
+    b"UniKS-UCS2-V",
+    b"UniKS-UTF16-V",
+];
 
 /// The bytes of an embedded CMap, decoded, or `None` when they cannot be.
 fn cmap_program(cmap: &lopdf::Stream) -> Option<Vec<u8>> {
@@ -836,12 +879,12 @@ fn cmap_program(cmap: &lopdf::Stream) -> Option<Vec<u8>> {
 }
 
 /// Whether a CMap program sets a `/WMode` other than 0 (or one it does not
-/// give as a number), or uses a CMap whose name ends in `-V`.
+/// give as a number), or uses a CMap whose name ends in `V`. The program
+/// is read as PostScript tokens: a name starts at its `/`, and comments
+/// (`%` to the end of the line) and the delimiters `[ ] < > ( ) { }` end
+/// a token, as white space does.
 fn cmap_writes_down(program: &[u8]) -> bool {
-    let tokens: Vec<&[u8]> = program
-        .split(|byte| byte.is_ascii_whitespace())
-        .filter(|token| !token.is_empty())
-        .collect();
+    let tokens = postscript_tokens(program);
     tokens.windows(2).any(|pair| {
         let (first, second) = (pair[0], pair[1]);
         (first == b"/WMode"
@@ -849,8 +892,44 @@ fn cmap_writes_down(program: &[u8]) -> bool {
                 .ok()
                 .and_then(|mode| mode.parse::<f32>().ok())
                 .is_none_or(|mode| mode != 0.0))
-            || (second == b"usecmap" && first.ends_with(b"-V"))
+            || (second == b"usecmap" && first.ends_with(b"V"))
     })
+}
+
+/// The tokens of a PostScript program: runs of regular characters, a name
+/// keeping its leading `/`, with white space, comments and the delimiters
+/// `[ ] < > ( ) { }` left out.
+fn postscript_tokens(program: &[u8]) -> Vec<&[u8]> {
+    let mut tokens = Vec::new();
+    let mut start: Option<usize> = None;
+    let mut comment = false;
+    for (at, &byte) in program.iter().enumerate() {
+        if comment {
+            comment = !matches!(byte, b'\n' | b'\r' | b'\x0c');
+            continue;
+        }
+        let delimiter = matches!(
+            byte,
+            b'%' | b'/' | b'[' | b']' | b'<' | b'>' | b'(' | b')' | b'{' | b'}'
+        );
+        if delimiter || byte.is_ascii_whitespace() || byte == 0 {
+            if let Some(from) = start.take() {
+                tokens.push(&program[from..at]);
+            }
+        }
+        match byte {
+            b'%' => comment = true,
+            b'/' => start = Some(at),
+            _ if delimiter || byte.is_ascii_whitespace() || byte == 0 => {}
+            _ => {
+                start.get_or_insert(at);
+            }
+        }
+    }
+    if let Some(from) = start {
+        tokens.push(&program[from..]);
+    }
+    tokens
 }
 
 /// The advances down the page of a CID font that may be written top to

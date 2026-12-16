@@ -1132,6 +1132,7 @@ pub(crate) fn extract_page_text_items_with_options(
                 in_text_block = true;
                 text_matrix = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
                 line_matrix = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+                vertical_pen.restart();
             }
             "ET" => {
                 // End text block. A wide-spaced boundary string is continued
@@ -1202,6 +1203,7 @@ pub(crate) fn extract_page_text_items_with_options(
                     let ty = get_number(&op.operands[1]).unwrap_or(0.0);
                     line_matrix[4] += tx * line_matrix[0] + ty * line_matrix[2];
                     line_matrix[5] += tx * line_matrix[1] + ty * line_matrix[3];
+                    vertical_pen.restart();
                     text_matrix = line_matrix;
                     if op.operator == "TD" {
                         text_leading = -ty;
@@ -1215,6 +1217,7 @@ pub(crate) fn extract_page_text_items_with_options(
                         text_matrix[i] =
                             get_number(operand).unwrap_or(if i == 0 || i == 3 { 1.0 } else { 0.0 });
                     }
+                    vertical_pen.restart();
                     line_matrix = text_matrix;
                 }
             }
@@ -1228,6 +1231,7 @@ pub(crate) fn extract_page_text_items_with_options(
                 line_matrix[4] += (-tl) * line_matrix[2]; // Usually 0 for non-rotated text
                 line_matrix[5] += (-tl) * line_matrix[3];
                 text_matrix = line_matrix;
+                vertical_pen.restart();
             }
             "Tj" => {
                 // Show text string
@@ -1346,18 +1350,14 @@ pub(crate) fn extract_page_text_items_with_options(
                         let before = text_matrix;
                         text_matrix[4] += cursor_ts * horizontal_scale * text_matrix[0];
                         text_matrix[5] += cursor_ts * horizontal_scale * text_matrix[1];
-                        let font = font_widths.get(&current_font);
-                        let down = match (font, get_operand_bytes(&op.operands[0])) {
-                            (Some(font), Some(raw)) => {
-                                vertical_advance_ts(font, raw, current_font_size, char_spacing)
-                            }
-                            _ => 0.0,
-                        };
-                        vertical_pen.moved(
-                            font,
+                        vertical_pen.shown(
+                            (
+                                font_widths.get(&current_font),
+                                get_operand_bytes(&op.operands[0]),
+                            ),
+                            (current_font_size, char_spacing),
                             (&before, &text_matrix),
                             cursor_ts * horizontal_scale,
-                            down,
                         );
                         continue;
                     }
@@ -1374,8 +1374,18 @@ pub(crate) fn extract_page_text_items_with_options(
                             invisible_text.skip(items.len(), blank_show(raw));
                         }
                         let cursor_ts = w_ts_opt.unwrap_or(estimate_ts);
+                        let before = text_matrix;
                         text_matrix[4] += cursor_ts * horizontal_scale * text_matrix[0];
                         text_matrix[5] += cursor_ts * horizontal_scale * text_matrix[1];
+                        vertical_pen.shown(
+                            (
+                                font_widths.get(&current_font),
+                                get_operand_bytes(&op.operands[0]),
+                            ),
+                            (current_font_size, char_spacing),
+                            (&before, &text_matrix),
+                            cursor_ts * horizontal_scale,
+                        );
                         continue;
                     }
                     if let Some((text, legacy_symbol_rewrite)) = extract_text_from_operand(
@@ -1408,8 +1418,18 @@ pub(crate) fn extract_page_text_items_with_options(
                             horizontal_scale,
                         );
                         let cursor_ts = w_ts_opt.unwrap_or(estimate_ts);
+                        let before = text_matrix;
                         text_matrix[4] += cursor_ts * horizontal_scale * text_matrix[0];
                         text_matrix[5] += cursor_ts * horizontal_scale * text_matrix[1];
+                        vertical_pen.shown(
+                            (
+                                font_widths.get(&current_font),
+                                get_operand_bytes(&op.operands[0]),
+                            ),
+                            (current_font_size, char_spacing),
+                            (&before, &text_matrix),
+                            cursor_ts * horizontal_scale,
+                        );
                         // Only create text item for non-whitespace; whitespace
                         // still advances the text matrix above so gap detection
                         // works, and a space run hands its word space to the
@@ -2284,6 +2304,7 @@ pub(crate) fn extract_page_text_items_with_options(
                 line_matrix[4] += (-tl) * line_matrix[2];
                 line_matrix[5] += (-tl) * line_matrix[3];
                 text_matrix = line_matrix;
+                vertical_pen.restart();
                 // A new line never continues a wide-spaced boundary string;
                 // the geometry says so. An empty show decides nothing.
                 if show_operand
@@ -2607,18 +2628,14 @@ pub(crate) fn extract_page_text_items_with_options(
                 let before = text_matrix;
                 text_matrix[4] += cursor_ts * horizontal_scale * text_matrix[0];
                 text_matrix[5] += cursor_ts * horizontal_scale * text_matrix[1];
-                let font = font_widths.get(&current_font);
-                let down = match (font, show_operand.and_then(get_operand_bytes)) {
-                    (Some(font), Some(raw)) => {
-                        vertical_advance_ts(font, raw, current_font_size, char_spacing)
-                    }
-                    _ => 0.0,
-                };
-                vertical_pen.moved(
-                    font,
+                vertical_pen.shown(
+                    (
+                        font_widths.get(&current_font),
+                        show_operand.and_then(get_operand_bytes),
+                    ),
+                    (current_font_size, char_spacing),
                     (&before, &text_matrix),
                     cursor_ts * horizontal_scale,
-                    down,
                 );
             }
             "Do" => {

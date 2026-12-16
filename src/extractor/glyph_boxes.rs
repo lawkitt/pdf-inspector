@@ -274,9 +274,12 @@ impl<'a> GlyphPen<'a> {
     /// The pen of a run shown with `font` at `size`, its glyphs standing as
     /// `stand` says, with `Tc` and `Tw` of `spacing`, through `combined`
     /// (the text matrix, its rise applied, times the CTM) and
-    /// `horizontal_scale`; `None` for a font that may be written top to
-    /// bottom, whose glyphs may advance down the page. The glyphs advance
-    /// by `size` and stand as tall as they render.
+    /// `horizontal_scale`; `None` for a font written top to bottom only (a
+    /// `-V` CMap of Adobe's), whose glyphs advance down the page. A font
+    /// that may be written either way (see
+    /// [`crate::types::VerticalMetrics::horizontal_too`]) keeps its pen, as a
+    /// font written left to right. The glyphs advance by `size` and stand
+    /// as tall as they render.
     pub(crate) fn new(
         font: &'a FontWidthInfo,
         size: f32,
@@ -286,7 +289,8 @@ impl<'a> GlyphPen<'a> {
         horizontal_scale: f32,
     ) -> Option<Self> {
         font.vertical
-            .is_none()
+            .as_ref()
+            .is_none_or(|vertical| vertical.horizontal_too)
             .then(|| Self::across(font, size, stand, spacing, combined, horizontal_scale))
     }
 
@@ -407,12 +411,14 @@ pub(crate) fn record_span_show(
     }
 }
 
-/// Where a span's text written top to bottom has carried the pen, from one
-/// show to the next (lawkitt/pdf-inspector#36). The text matrix moves
-/// along x after each show, as for any font, so the run's other measures
-/// keep their place; this keeps how far that leaves it from where a
-/// viewer's pen stands, down the page, for the text matrix it was left at.
-/// Any other text matrix (a `Td`, `Tm`, `T*` or `BT` since) starts afresh.
+/// Where text written top to bottom has carried the pen, from one show to
+/// the next, so a span's glyphs lie where a viewer draws them
+/// (lawkitt/pdf-inspector#36). The text matrix moves along x after each
+/// show, as for any font, so the run's other measures keep their place;
+/// this keeps how far that leaves it from where a viewer's pen stands,
+/// down the page, for the text matrix it was left at. A `BT`, `Td`, `TD`,
+/// `Tm`, `T*`, `'` or `"` starts afresh (see [`VerticalPen::restart`]), as
+/// does any other text matrix.
 #[derive(Debug, Default)]
 pub(crate) struct VerticalPen {
     left_at: Option<([f32; 6], [f32; 2])>,
@@ -432,6 +438,28 @@ impl VerticalPen {
     /// `after`, `across` along x (text space, scaled), while a viewer's pen
     /// moved `down` (text space; see [`vertical_advance_ts`]). A font
     /// written left to right moves both alike.
+    /// Start afresh at the text matrix's origin: the text position was set.
+    pub(crate) fn restart(&mut self) {
+        self.left_at = None;
+    }
+
+    /// Note a show of `raw` in `font` at `size` with `char_spacing` that
+    /// moved the text matrix from `before` to `after`, `across` along x
+    /// (text space, scaled); see [`VerticalPen::moved`].
+    pub(crate) fn shown(
+        &mut self,
+        (font, raw): (Option<&FontWidthInfo>, Option<&[u8]>),
+        (size, char_spacing): (f32, f32),
+        moved: (&[f32; 6], &[f32; 6]),
+        across: f32,
+    ) {
+        let down = match (font, raw) {
+            (Some(font), Some(raw)) => vertical_advance_ts(font, raw, size, char_spacing),
+            _ => 0.0,
+        };
+        self.moved(font, moved, across, down);
+    }
+
     pub(crate) fn moved(
         &mut self,
         font: Option<&FontWidthInfo>,
