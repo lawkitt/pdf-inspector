@@ -95,18 +95,12 @@ version and date. Earlier releases are described in their
   the way its pen moved when its glyphs were measured, else at its angle,
   as one word. One whose place cannot be found from its glyphs or its box
   goes whole when a mark touches its box, and an ActualText glyph is
-  judged where it stands: on the side of its baseline it stands on in a
-  font with no embedded program and no `/FontMatrix` of its own, written
-  left to right, whose descriptor (a dictionary, or a stream's) and font
-  box can be read and whose font box reaches over a quarter em above the
-  baseline, and on either side in every other font (a Type3 font, an
-  embedded program, a vertical font, a font box under the baseline, a
-  `/WMode` that is no number, a resource name that reads the same as
-  another font's once decoded, `/F#FE` and `/F#FF`, and any font a
-  graphics state's `/Font` set, until the next `Tf`), and at its `Tf` size
-  or, where a Type3 font's matrix renders it smaller, at that size too. A
-  font that may be written top to bottom (a CMap name ending in `V`,
-  `Identity-V` and Adobe's `-V` CMaps included, an embedded CMap that says
+  judged where it stands, on either side of its baseline, as which side it
+  stands on is not always known (judging one side only where it is known
+  waits on lawkitt/mdoc#1897), at its `Tf` size or, where a Type3 font's
+  matrix renders it smaller, at that size too. A font that may be written
+  top to bottom (a CMap name ending in `V`, `Identity-V` and Adobe's
+  `-V` CMaps included, an embedded CMap that says
   it is written top to bottom, or gives its `/WMode` as no number, in its
   dictionary or its program, or cannot be read, or a `/WMode` on the font
   dictionary, which viewers do not read) is measured both ways in a span:

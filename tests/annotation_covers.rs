@@ -75,7 +75,8 @@ fn width(text: &str, tc: f32) -> f32 {
 /// CMap whose dictionary gives its `/WMode` as a name, `/G#FE` and
 /// `/K#FF` the `/F12` font and `/G#FF` and `/K#FE` the `/F1` font, `/H#FE`
 /// the `/F1` font and `/H#FF` the `/F5` font, the graphics states `/GS12`
-/// and `/GS5` setting the `/F12` and `/F5` fonts at 12, the forms
+/// and `/GS5` setting the `/F12` and `/F5` fonts at 12, `/GS5S` the
+/// `/GS5` state written as a stream, the forms
 /// `/X1`, … showing `forms`, and `marks` as the page's annotations.
 fn pdf(content: &str, forms: &[&str], marks: Vec<Dictionary>) -> Vec<u8> {
     let mut doc = Document::with_version("1.7");
@@ -380,7 +381,12 @@ endcmap CMapName currentdict /CMap defineresource pop end end"
     ] {
         fonts.set(name.to_vec(), font);
     }
+    let gs5_stream = doc.add_object(Stream::new(
+        dictionary! { "Type" => "ExtGState", "Font" => vec![f5.into(), 12.into()] },
+        Vec::new(),
+    ));
     let states = dictionary! {
+        "GS5S" => gs5_stream,
         "GS12" => dictionary! { "Type" => "ExtGState", "Font" => vec![f12.into(), 12.into()] },
         "GS5" => dictionary! { "Type" => "ExtGState", "Font" => vec![f5.into(), 12.into()] },
     };
@@ -1103,25 +1109,6 @@ fn a_tight_mark_over_a_span_of_a_type3_font_far_from_its_matrix_takes_it() {
 }
 
 #[test]
-fn a_mark_over_the_line_under_an_actual_text_span_leaves_the_span() {
-    // The span stands over its baseline at y 600; the mark lies over the
-    // next line, 14 points down, and reaches 2 points into the span's box.
-    let y = 600.0;
-    let pdf = pdf(
-        &format!(
-            "BT /F1 12 Tf 0 g {LEFT} {y} Td /Span << /ActualText (Account:1234) >> BDC \
-             (Account:1234) Tj EMC 0 -14 Td (Under) Tj ET"
-        ),
-        &[],
-        vec![redact(over(LEFT, LEFT + width("Under", 0.0), y - 14.0))],
-    );
-    let (md, hidden) = read(&pdf);
-    assert!(md.contains("Account:1234"), "the span went:\n{md}");
-    assert_left_out(&md, &["Under"]);
-    assert_eq!(hidden, 1, "{md}");
-}
-
-#[test]
 fn a_tight_mark_over_a_span_of_a_type3_font_lifted_by_its_matrix_takes_it() {
     // The matrix turns the glyphs over and lifts them an em: they stand
     // upright over the baseline at y 300, at y 300..312 and 7.2 across,
@@ -1680,6 +1667,39 @@ fn a_tight_mark_under_a_span_of_a_type3_font_a_graphics_state_sets_takes_it() {
     // `/GS5` sets the `/F5` Type3 font, whose matrix turns its glyphs over
     // (lawkitt/pdf-inspector#36, privacy re-read of c627d39, P1, probe E2).
     let (md, hidden) = under_a_state_font("/F1 12 Tf /GS5 gs");
+    assert_left_out(&md, &["4321"]);
+    assert_eq!(hidden, 1, "{md}");
+}
+
+#[test]
+fn a_tight_mark_under_a_span_after_a_graphics_state_of_many_operands_takes_it() {
+    // `gs` with more operands than its one name still sets `/GS5`'s font,
+    // whose matrix turns its glyphs over (lawkitt/pdf-inspector#36, privacy
+    // re-read of 23163f1).
+    for before in ["/F1 12 Tf 1 /GS5 gs", "/F1 12 Tf /Junk /GS5 gs"] {
+        let (md, hidden) = under_a_state_font(before);
+        assert_left_out(&md, &["4321"]);
+        assert_eq!(hidden, 1, "{before}: {md}");
+    }
+}
+
+#[test]
+fn a_tight_mark_under_a_span_after_a_font_of_many_operands_takes_it() {
+    // `Tf` with more operands than a name and a size may set `/F5`, whose
+    // matrix turns its glyphs over, not the `/F1` its first operand names
+    // (lawkitt/pdf-inspector#36, privacy re-read of 23163f1).
+    for before in ["/F1 12 Tf 12 /F5 12 Tf", "/F1 12 Tf /F1 /F5 12 Tf"] {
+        let (md, hidden) = under_a_state_font(before);
+        assert_left_out(&md, &["4321"]);
+        assert_eq!(hidden, 1, "{before}: {md}");
+    }
+}
+
+#[test]
+fn a_tight_mark_under_a_span_of_a_font_a_graphics_state_stream_sets_takes_it() {
+    // `/GS5S` is `/GS5` written as a stream (lawkitt/pdf-inspector#36,
+    // privacy re-read of 23163f1).
+    let (md, hidden) = under_a_state_font("/F1 12 Tf /GS5S gs");
     assert_left_out(&md, &["4321"]);
     assert_eq!(hidden, 1, "{md}");
 }
