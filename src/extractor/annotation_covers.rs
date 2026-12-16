@@ -58,16 +58,20 @@
 //! A run set at an angle (a margin name up the page, a stamp at 30°) is
 //! judged by the same rules in its own frame: along its baseline and
 //! across it, a quarter em under the baseline to an em over it on the side
-//! its glyphs stand (`rotation` says how they stand). A word's or glyph's
-//! box is then a turned rectangle, and a mark covers it when one of its
-//! boxes holds [`WORD_FRACTION`] of that rectangle's area
-//! (lawkitt/mdoc#1874). The run's place along its baseline comes from its
-//! glyphs when they were measured, else from its page box, its angle and
-//! its em. A turned run whose place cannot be found that way (a box that
-//! is not that of a rectangle at its angle, an em that is not a size) is
-//! judged whole: it is covered when a mark that hides its ink touches its
-//! box. One set within half a degree of upright is judged as upright. A
-//! turned run whose glyphs were not measured, and that runs too near the
+//! its glyphs stand. A word's or character's box is then a turned
+//! rectangle, and a mark covers it when one of its boxes holds
+//! [`WORD_FRACTION`] of that rectangle's area (lawkitt/mdoc#1874). When
+//! its glyphs were measured, the frame runs the way its pen moved, across
+//! towards where its glyphs stand (a mirrored or sheared matrix included),
+//! the run lies where its glyphs do, and its em is its rendered size (a
+//! Type3 font's matrix applied) as far as it reaches across the baseline.
+//! Otherwise the frame is turned by `rotation`, which says how its glyphs
+//! stand, and the run lies where its page box puts a rectangle at that
+//! angle, one em across. A turned run whose place cannot be found that way
+//! (a box that is not that of such a rectangle, an em that is not a size)
+//! is judged whole: it is covered when a mark that hides its ink touches
+//! its box. One set within half a degree of upright is judged as upright.
+//! A turned run whose glyphs were not measured, and that runs too near the
 //! page's y axis to tell which way it reads, is judged as one word: it is
 //! covered when a mark holds half of any of its characters' shares.
 //!
@@ -87,7 +91,8 @@
 //! A run that stands for other text (`/ActualText`) cannot say which glyph
 //! each of its characters stands for, so it is not split: it is left out
 //! whole, and counts as hidden, when one mark's box holds [`WORD_FRACTION`]
-//! of any one of the glyphs its span paints (lawkitt/mdoc#1863);
+//! of any one of the glyphs its span paints, each where it stands (a span
+//! may show glyphs at other angles than its first) (lawkitt/mdoc#1863);
 //! `/ActualText (Account:1234)` under a mark on the digits loses all of
 //! `Account:1234`. Leaving out too much is the safe side of a redaction. A
 //! span whose glyphs were not measured is judged by the same shares of its
@@ -480,9 +485,11 @@ impl PageCovers {
         layout: &Layout<'_>,
         glyphs: Option<&[GlyphBox]>,
     ) -> Option<Vec<Word>> {
+        // A turned run's page box may have no height: one reading up the
+        // page whose pen moved back to where it started.
         if !matches!(item.item_type, ItemType::Text)
             || item.text.trim().is_empty()
-            || item.height <= 0.0
+            || (layout.frame.is_page() && item.height <= 0.0)
             || ![item.x, item.y, item.width, item.height]
                 .iter()
                 .all(|v| v.is_finite())
@@ -493,17 +500,18 @@ impl PageCovers {
         let frame = layout.frame;
         let Some(extent) = layout.extent else {
             // A turned run that cannot be placed goes whole when a mark
-            // that hides its ink touches its box.
-            let bounds = [
+            // that hides its ink touches its box, edges included: the box
+            // may have no area.
+            let [x0, y0, x1, y1] = [
                 item.x,
                 item.y,
                 item.x + item.width.max(0.0),
-                item.y + item.height,
+                item.y + item.height.max(0.0),
             ];
-            let covered = self
-                .covers
-                .iter()
-                .any(|cover| overlap(cover.area, bounds) > 0.0 && hides_ink(cover.hides, item));
+            let covered = self.covers.iter().any(|cover| {
+                let [a0, b0, a1, b1] = cover.area;
+                a0 <= x1 && x0 <= a1 && b0 <= y1 && y0 <= b1 && hides_ink(cover.hides, item)
+            });
             return covered.then(|| {
                 vec![Word {
                     start: 0,
@@ -524,7 +532,7 @@ impl PageCovers {
                 let covered = glyphs.iter().any(|glyph| {
                     self.covers.iter().any(|cover| {
                         hides_glyph(cover.hides, glyph, item)
-                            && holds_in(&frame, cover.area, glyph_stretch(&frame, glyph))
+                            && holds_glyph(&frame, cover.area, glyph)
                     })
                 });
                 return Some(vec![Word {
@@ -714,16 +722,16 @@ struct Layout<'a> {
 }
 
 impl<'a> Layout<'a> {
-    /// The layout of `item`, whose glyphs, when measured, are `glyphs` and
-    /// lie at `places` (in its frame), and which reads towards -x when
-    /// `reads_back`.
+    /// The layout of `item` in `frame` ([`Frame::of`]), whose glyphs, when
+    /// measured, are `glyphs` and whose characters lie at `places` along
+    /// the frame, and which reads towards -x when `reads_back`.
     fn of(
         item: &TextItem,
+        frame: Frame,
         glyphs: Option<&[GlyphBox]>,
         places: Option<&'a [[f32; 2]]>,
         reads_back: bool,
     ) -> Layout<'a> {
-        let frame = Frame::of(item);
         Layout {
             frame,
             extent: Extent::of(item, &frame, glyphs),
@@ -742,42 +750,85 @@ impl<'a> Layout<'a> {
 /// `s` is y.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Frame {
-    along: [f32; 2],
-    up: [f32; 2],
+    along: [f64; 2],
+    up: [f64; 2],
+    /// Whether `along` is the way the run's pen moved.
+    pen: bool,
 }
 
 impl Frame {
     const PAGE: Frame = Frame {
         along: [1.0, 0.0],
         up: [0.0, 1.0],
+        pen: false,
     };
 
-    /// The frame of `item`: the page's within [`UPRIGHT_SLACK`] of upright
-    /// (or when its angle is not a number), else turned by its `rotation`,
-    /// which says how its glyphs stand.
-    fn of(item: &TextItem) -> Frame {
+    /// The frame of `item`, whose glyphs, when measured, are `glyphs`: the
+    /// page's within [`UPRIGHT_SLACK`] of upright (or when its angle is
+    /// not a number); else along the way its pen moved and across towards
+    /// where its glyphs stand, when they were measured; else turned by its
+    /// `rotation`, which says how its glyphs stand.
+    fn of(item: &TextItem, glyphs: Option<&[GlyphBox]>) -> Frame {
         let turn = item.rotation.rem_euclid(360.0);
         if !(turn > UPRIGHT_SLACK && turn < 360.0 - UPRIGHT_SLACK) {
             return Frame::PAGE;
         }
-        let (sin, cos) = turn.to_radians().sin_cos();
+        if let Some(frame) = glyphs
+            .into_iter()
+            .flatten()
+            .find_map(|glyph| Frame::of_glyph(glyph).filter(|frame| frame.pen))
+        {
+            return frame;
+        }
+        // Exact at a quarter turn, so that a mark holding exactly half of
+        // a word on a margin holds half of it here too.
+        let (sin, cos) = f64::from(turn).to_radians().sin_cos();
+        let snap = |v: f64| if v.abs() < 1e-9 { 0.0 } else { v };
+        let (sin, cos) = (snap(sin), snap(cos));
         Frame {
             along: [cos, sin],
             up: [-sin, cos],
+            pen: false,
         }
     }
 
+    /// The frame `glyph` paints in: along its baseline and across towards
+    /// where it stands; across alone when it paints no length. `None` when
+    /// it has no em either.
+    fn of_glyph(glyph: &GlyphBox) -> Option<Frame> {
+        let [a, b] = glyph.baseline.map(|p| p.map(f64::from));
+        let up = glyph.up.map(f64::from);
+        let em = up[0].hypot(up[1]);
+        if !(em > 0.0 && em.is_finite()) {
+            return None;
+        }
+        let up = [up[0] / em, up[1] / em];
+        let step = [b[0] - a[0], b[1] - a[1]];
+        let length = step[0].hypot(step[1]);
+        let pen = length > 0.0 && length.is_finite();
+        let along = if pen {
+            [step[0] / length, step[1] / length]
+        } else {
+            [up[1], -up[0]]
+        };
+        Some(Frame { along, up, pen })
+    }
+
     fn is_page(&self) -> bool {
-        *self == Frame::PAGE
+        self.along == Frame::PAGE.along && self.up == Frame::PAGE.up
     }
 
     /// Whether a run in this frame reads back along it, from whether it
-    /// reads towards -x: `None` when the frame runs too near the page's y
-    /// axis to tell (a mirrored run reports how its glyphs stand, which is
-    /// a half turn from the way it reads).
+    /// reads towards -x: never along the way its pen moved; `None` when the
+    /// frame runs too near the page's y axis to tell (a mirrored run
+    /// reports how its glyphs stand, which is a half turn from the way it
+    /// reads).
     fn reads_back(&self, towards_minus_x: bool) -> Option<bool> {
         if self.is_page() {
             return Some(towards_minus_x);
+        }
+        if self.pen {
+            return Some(false);
         }
         let cos = self.along[0];
         (cos.abs() > 0.1).then_some(towards_minus_x != (cos < 0.0))
@@ -788,9 +839,10 @@ impl Frame {
         if self.is_page() {
             return p;
         }
+        let (x, y) = (f64::from(p[0]), f64::from(p[1]));
         [
-            p[0] * self.along[0] + p[1] * self.along[1],
-            p[0] * self.up[0] + p[1] * self.up[1],
+            (x * self.along[0] + y * self.along[1]) as f32,
+            (x * self.up[0] + y * self.up[1]) as f32,
         ]
     }
 
@@ -798,8 +850,8 @@ impl Frame {
     fn point(&self, t: f32, s: f32) -> [f64; 2] {
         let (t, s) = (f64::from(t), f64::from(s));
         [
-            t * f64::from(self.along[0]) + s * f64::from(self.up[0]),
-            t * f64::from(self.along[1]) + s * f64::from(self.up[1]),
+            t * self.along[0] + s * self.up[0],
+            t * self.along[1] + s * self.up[1],
         ]
     }
 
@@ -844,10 +896,11 @@ struct Extent {
 }
 
 impl Extent {
-    /// Where `item` lies in `frame`. A turned run lies where its measured
-    /// `glyphs` do, and as far as its page box reaches along its baseline;
-    /// unmeasured, where its page box puts a rectangle at its angle one em
-    /// across (see [`Extent::from_box`]). `None` when neither places it.
+    /// Where `item` lies in `frame`. A turned run in the frame of its pen
+    /// lies where its measured `glyphs` do, on the first one's baseline,
+    /// its em the rendered size across the baseline; otherwise where its
+    /// page box puts a rectangle at its angle one em across (see
+    /// [`Extent::from_box`]). `None` when neither places it.
     fn of(item: &TextItem, frame: &Frame, glyphs: Option<&[GlyphBox]>) -> Option<Extent> {
         if frame.is_page() {
             return Some(Extent {
@@ -857,24 +910,32 @@ impl Extent {
                 em: item.height,
             });
         }
-        let from_box = Extent::from_box(item, frame);
-        let extent = match glyphs.and_then(|glyphs| glyphs.first().map(|first| (first, glyphs))) {
-            Some((first, glyphs)) => {
-                let reach = from_box.map_or((f32::INFINITY, f32::NEG_INFINITY), |e| {
-                    (e.start, e.start + e.length)
-                });
-                let (start, end) = glyphs.iter().fold(reach, |(start, end), glyph| {
-                    let [from, to] = glyph_along(frame, glyph);
-                    (start.min(from), end.max(to))
-                });
+        let extent = match glyphs.and_then(|glyphs| Some((glyphs.first()?, glyphs))) {
+            Some((first, glyphs)) if frame.pen => {
+                let (start, end) = glyphs.iter().fold(
+                    (f32::INFINITY, f32::NEG_INFINITY),
+                    |(start, end), glyph| {
+                        let [from, to] = glyph_along(frame, glyph);
+                        (start.min(from), end.max(to))
+                    },
+                );
+                // `font_size` is the rendered em along the y axis (a Type3
+                // font's matrix applied); the glyph's own em says how much
+                // of it reaches across the baseline.
+                let across = first.up[0].hypot(first.up[1]);
+                let em = if first.em > 0.0 {
+                    item.font_size.abs() * across / first.em
+                } else {
+                    across
+                };
                 Extent {
                     start,
                     length: end - start,
                     base: frame.place(first.baseline[0])[1],
-                    em: first.em,
+                    em,
                 }
             }
-            None => from_box?,
+            _ => Extent::from_box(item, frame)?,
         };
         let placed = [extent.start, extent.length, extent.base, extent.em]
             .iter()
@@ -888,20 +949,21 @@ impl Extent {
     /// are `item`'s page box (`run_geometry` makes it so): `None` when no
     /// such rectangle has them.
     fn from_box(item: &TextItem, frame: &Frame) -> Option<Extent> {
-        let em = item.font_size.abs();
+        let em = f64::from(item.font_size.abs());
+        let (width, height) = (f64::from(item.width), f64::from(item.height));
         let [cos, sin] = frame.along;
         let (c, s) = (cos.abs(), sin.abs());
         // The box spans `length * c + em * s` across and `length * s + em
         // * c` up; the larger of `c` and `s` gives the length, the other
         // span checks it.
         let (length, misfit) = if c >= s {
-            let length = (item.width - em * s) / c;
-            (length, length * s + em * c - item.height)
+            let length = (width - em * s) / c;
+            (length, length * s + em * c - height)
         } else {
-            let length = (item.height - em * c) / s;
-            (length, length * c + em * s - item.width)
+            let length = (height - em * c) / s;
+            (length, length * c + em * s - width)
         };
-        let slack = BOX_SLACK * em;
+        let slack = f64::from(BOX_SLACK) * em;
         if !(em > 0.0 && length >= -slack && misfit.abs() <= slack) {
             return None;
         }
@@ -909,15 +971,14 @@ impl Extent {
         // The baseline's start: the box's lower left corner, less how far
         // the baseline and the em reach below and left of it.
         let origin = [
-            item.x - (length * cos).min(0.0) - (-em * sin).min(0.0),
-            item.y - (length * sin).min(0.0) - (em * cos).min(0.0),
+            f64::from(item.x) - (length * cos).min(0.0) - (-em * sin).min(0.0),
+            f64::from(item.y) - (length * sin).min(0.0) - (em * cos).min(0.0),
         ];
-        let [start, base] = frame.place(origin);
         Some(Extent {
-            start,
-            length,
-            base,
-            em,
+            start: (origin[0] * frame.along[0] + origin[1] * frame.along[1]) as f32,
+            length: length as f32,
+            base: (origin[0] * frame.up[0] + origin[1] * frame.up[1]) as f32,
+            em: em as f32,
         })
     }
 }
@@ -932,15 +993,24 @@ fn glyph_along(frame: &Frame, glyph: &GlyphBox) -> [f32; 2] {
     [a.min(b), a.max(b)]
 }
 
-/// The stretch `[t0, s0, t1, s1]` of `frame` that `glyph` paints: a quarter
-/// em under its baseline to an em over it.
-fn glyph_stretch(frame: &Frame, glyph: &GlyphBox) -> [f32; 4] {
-    if frame.is_page() {
-        return [glyph.left, glyph.bottom, glyph.right, glyph.top];
+/// Whether `cover` holds half of what `glyph` paints, `frame` its run's:
+/// its page box when it stands upright in an upright run, as such a run's
+/// words are judged; else, wherever it stands (an ActualText span may show
+/// glyphs at other angles than its first), the rectangle a quarter em
+/// under its own baseline to an em over it, towards where it stands.
+fn holds_glyph(frame: &Frame, cover: [f32; 4], glyph: &GlyphBox) -> bool {
+    let upright =
+        glyph.up[0] == 0.0 && glyph.up[1] > 0.0 && glyph.baseline[0][1] == glyph.baseline[1][1];
+    if frame.is_page() && upright {
+        return holds(cover, [glyph.left, glyph.bottom, glyph.right, glyph.top]);
     }
-    let [from, to] = glyph_along(frame, glyph);
-    let base = frame.place(glyph.baseline[0])[1];
-    [from, base - 0.25 * glyph.em, to, base + glyph.em]
+    let Some(own) = Frame::of_glyph(glyph) else {
+        return false;
+    };
+    let [from, to] = glyph_along(&own, glyph);
+    let base = own.place(glyph.baseline[0])[1];
+    let em = glyph.up[0].hypot(glyph.up[1]);
+    holds_in(&own, cover, [from, base - 0.25 * em, to, base + em])
 }
 
 /// [`holds`] for the stretch `[t0, s0, t1, s1]` of `frame`: on a turned
@@ -1241,13 +1311,18 @@ pub(super) fn split_covered_words(
     debug_assert!(clips.len() == n && replaced_text.len() == n && runs.len() == n);
     // Where each run's characters lie along its baseline, when its glyphs
     // were measured and its text is still theirs.
+    let frames: Vec<Frame> = items
+        .iter()
+        .enumerate()
+        .map(|(index, item)| Frame::of(item, glyphs.get(&index).map(Vec::as_slice)))
+        .collect();
     let places: Vec<Option<Vec<[f32; 2]>>> = items
         .iter()
         .enumerate()
         .zip(replaced_text.iter())
         .map(|((index, item), &replaced)| {
             let glyphs = glyphs.get(&index).filter(|_| !replaced)?;
-            let frame = Frame::of(item);
+            let frame = frames[index];
             if frame.is_page() {
                 return char_boxes(&item.text, glyphs);
             }
@@ -1272,6 +1347,7 @@ pub(super) fn split_covered_words(
         .map(|((index, item), run)| {
             Layout::of(
                 item,
+                frames[index],
                 glyphs.get(&index).map(Vec::as_slice),
                 places[index].as_deref(),
                 run.reads_back(),
@@ -1653,7 +1729,7 @@ mod tests {
 
     /// The layout of an upright `item` whose characters take even shares.
     fn even(item: &TextItem) -> Layout<'static> {
-        Layout::of(item, None, None, false)
+        Layout::of(item, Frame::of(item, None), None, None, false)
     }
 
     #[test]
@@ -1700,6 +1776,7 @@ mod tests {
             top: 710.0,
             baseline: [[left, 700.0], [right, 700.0]],
             em: 10.0,
+            up: [0.0, 10.0],
             paint: None,
         }
     }
@@ -1724,6 +1801,7 @@ mod tests {
             top: 680.0,
             baseline: [[100.0, 670.0], [122.0, 670.0]],
             em: 10.0,
+            up: [0.0, 10.0],
             paint: Some(black),
         });
         // A black highlight tight over the digits' line takes it all.

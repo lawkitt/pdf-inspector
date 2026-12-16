@@ -33,7 +33,7 @@ use crate::types::FontWidthInfo;
 /// and, under an ActualText span, whose shows may differ, its own paint.
 /// The box is a quarter em under the baseline to an em over it in page y,
 /// as an upright run is judged; a run set at another angle is judged along
-/// its own baseline instead, from `baseline` and `em`.
+/// its own baseline instead, from `baseline` and `up`.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct GlyphBox {
     pub(crate) text: String,
@@ -43,8 +43,12 @@ pub(crate) struct GlyphBox {
     pub(crate) top: f32,
     /// Page x and y of the pen where the glyph starts and ends painting.
     pub(crate) baseline: [[f32; 2]; 2],
-    /// The em in page units.
+    /// The em in page units, along the matrix's y axis.
     pub(crate) em: f32,
+    /// The em across the baseline, towards the side the glyph stands on,
+    /// as `run_geometry` places a run's box: perpendicular to the
+    /// baseline, as long as the y axis reaches across it.
+    pub(crate) up: [f32; 2],
     pub(crate) paint: Option<RunPaint>,
 }
 
@@ -76,18 +80,23 @@ struct Baseline {
     step: [f32; 2],
     /// The em in page units: the `Tf` size along the matrix's y axis.
     em: f32,
+    /// The em across the baseline, towards where the glyphs stand.
+    up: [f32; 2],
     paint: Option<RunPaint>,
 }
 
 impl Baseline {
     fn new(size: f32, combined: &[f32; 6], horizontal_scale: f32, paint: Option<RunPaint>) -> Self {
+        let step = [
+            horizontal_scale * combined[0],
+            horizontal_scale * combined[1],
+        ];
+        let em = size.abs() * combined[2].hypot(combined[3]);
         Baseline {
             origin: [combined[4], combined[5]],
-            step: [
-                horizontal_scale * combined[0],
-                horizontal_scale * combined[1],
-            ],
-            em: size.abs() * combined[2].hypot(combined[3]),
+            step,
+            em,
+            up: glyph_up(step, [combined[2], combined[3]], size),
             paint,
         }
     }
@@ -109,9 +118,33 @@ impl Baseline {
             top: a[1].max(b[1]) + self.em,
             baseline: [a, b],
             em: self.em,
+            up: self.up,
             paint: self.paint,
         }
     }
+}
+
+/// The em across a baseline that steps by `step`, towards the side the
+/// glyphs stand on, for a matrix whose y axis is `y_axis` and a `Tf` size
+/// of `size` (see `run_geometry`): perpendicular to the baseline, the side
+/// the y axis points to (the other one for a negative size, which turns
+/// the glyphs around), as long as `size` times what the y axis reaches
+/// across it. A baseline that goes nowhere takes the y axis itself.
+fn glyph_up(step: [f32; 2], y_axis: [f32; 2], size: f32) -> [f32; 2] {
+    let length = step[0].hypot(step[1]);
+    if length.is_nan() || length <= f32::EPSILON {
+        return [size.abs() * y_axis[0], size.abs() * y_axis[1]];
+    }
+    let across = [-step[1] / length, step[0] / length];
+    let reach = y_axis[0] * across[0] + y_axis[1] * across[1];
+    let reach = if reach.abs() > f32::EPSILON {
+        reach
+    } else {
+        y_axis[0].hypot(y_axis[1])
+    };
+    let side = if size < 0.0 { -1.0 } else { 1.0 };
+    let em = side * size.abs() * reach;
+    [em * across[0], em * across[1]]
 }
 
 /// The pen of one show operator.
@@ -374,6 +407,24 @@ mod tests {
     }
 
     #[test]
+    fn a_glyph_stands_across_its_baseline_on_the_y_axis_side() {
+        let font = helvetica_ish();
+        let up = |combined: [f32; 6], size: f32, scale: f32| {
+            let pen = GlyphPen::new(&font, size, 0.0, 0.0, &combined, scale).unwrap();
+            boxes_of(b"W", pen)[0].up
+        };
+        // Upright, mirrored by `Tz` or the matrix: over the baseline.
+        assert_eq!(up([1.0, 0.0, 0.0, 1.0, 0.0, 0.0], 10.0, 1.0), [0.0, 10.0]);
+        assert_eq!(up([1.0, 0.0, 0.0, 1.0, 0.0, 0.0], 10.0, -1.0), [0.0, 10.0]);
+        assert_eq!(up([-1.0, 0.0, 0.0, 1.0, 0.0, 0.0], 10.0, 1.0), [0.0, 10.0]);
+        // Up the page: to the left of it; a negative size turns it around.
+        assert_eq!(up([0.0, 1.0, -1.0, 0.0, 0.0, 0.0], 10.0, 1.0), [-10.0, 0.0]);
+        assert_eq!(up([0.0, 1.0, -1.0, 0.0, 0.0, 0.0], -10.0, 1.0), [10.0, 0.0]);
+        // Sheared: across the baseline, as far as the y axis reaches.
+        assert_eq!(up([0.0, 1.0, 1.0, 0.25, 0.0, 0.0], 10.0, 1.0), [10.0, 0.0]);
+    }
+
+    #[test]
     fn a_two_byte_code_32_takes_no_word_spacing() {
         let mut font = helvetica_ish();
         font.is_cid = true;
@@ -419,6 +470,7 @@ mod tests {
             top: 10.0,
             baseline: [[left, 0.0], [right, 0.0]],
             em: 10.0,
+            up: [0.0, 10.0],
             paint: None,
         }
     }
