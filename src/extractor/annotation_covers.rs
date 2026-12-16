@@ -1025,11 +1025,12 @@ fn glyph_along(frame: &Frame, glyph: &GlyphBox) -> [f32; 2] {
 /// font's glyphs hang under the pen; a show may be upside down in an
 /// upright span. The one-sided rule waits on lawkitt/mdoc#1897. An
 /// ActualText span goes whole, so a mark over either side takes it:
-/// leaving out too much is the safe side. A glyph its font's scale shrank is held at its `Tf`
-/// size too, as a glyph's own `d1` box may stand taller than its font's
-/// `/FontBBox` says. A glyph on a baseline along x in an upright run is
-/// measured across its page box, as such a run's words are judged; one
-/// elsewhere, wherever it stands (a span may show glyphs at other angles
+/// leaving out too much is the safe side. A glyph its font's scale
+/// shrank is held at its `Tf` size too, as a glyph's own `d1` box may
+/// stand taller than its font's `/FontBBox` says. A glyph on a baseline along x in an upright run is
+/// measured across its page box, as such a run's words are judged, and
+/// across its own baseline too, at the em its `up` reaches; one elsewhere,
+/// wherever it stands (a span may show glyphs at other angles
 /// than its first), across its own baseline. A glyph with no em to stand
 /// by is held when `cover` touches its page box.
 fn holds_glyph(frame: &Frame, cover: [f32; 4], glyph: &GlyphBox) -> bool {
@@ -1044,21 +1045,27 @@ fn holds_glyph_at(frame: &Frame, cover: [f32; 4], glyph: &GlyphBox) -> bool {
     let [a, b] = glyph.baseline;
     // Along x: it moved along x, or, moving nowhere, stands up or down.
     let along_x = a[1] == b[1] && (a[0] != b[0] || glyph.up[0] == 0.0);
+    // Measured across its page box, and, where that does not hold it,
+    // across its own baseline too, at the em its `up` reaches: never
+    // looser than either.
     if frame.is_page() && along_x {
         let (base, em) = (a[1], glyph.em);
         let (left, right) = (glyph.left, glyph.right);
         let over = [left, base - 0.25 * em, right, base + em];
         let under = [left, base - em, right, base + 0.25 * em];
         // Turned over, its box is a sum of f32s: a hair of slack, as for
-        // a turned stretch.
-        let area = f64::from(right - left) * f64::from(1.25 * em);
+        // a turned stretch. Its area is that of the box as summed.
+        let [_, bottom, _, top] = under;
+        let area = f64::from(right - left) * f64::from(top - bottom);
         let held_under = if right > left {
             f64::from(overlap(cover, under))
                 >= f64::from(WORD_FRACTION) * (1.0 - TURNED_SLACK) * area
         } else {
             holds(cover, under)
         };
-        return holds(cover, over) || held_under;
+        if holds(cover, over) || held_under {
+            return true;
+        }
     }
     let Some(own) = Frame::of_glyph(glyph) else {
         let [a0, b0, a1, b1] = cover;

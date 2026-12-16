@@ -20,7 +20,7 @@
 //! on a copy of the CMap decisions, so the text extracted is the same as on
 //! any other page.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use lopdf::{Object, StringFormat};
 
@@ -75,40 +75,32 @@ pub(crate) fn append_glyphs(into: &mut ItemGlyphs, glyphs: ItemGlyphs, base: usi
 pub(crate) type DecodeCode<'d> = dyn FnMut(&Object) -> Option<(String, bool)> + 'd;
 
 /// How a font's glyphs stand against its `Tf` size: a Type3 font's matrix
-/// may scale them far from the em (`fonts::build_type3_scales`) and turn
-/// them over (`fonts::build_type3_y_flips`).
+/// may scale them far from the em (`fonts::build_type3_scales`). Whether
+/// it turns them over is left out: every glyph is judged on both sides of
+/// its baseline, and a glyph's `up` points where `main`'s did, so a run's
+/// frame is the one `main` judged it in (lawkitt/pdf-inspector#36).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct GlyphStand {
     /// The em a glyph is judged at per unit of `Tf` size: the rendered em
     /// where a Type3 font's renders smaller, else the nominal one.
     pub(crate) scale: f32,
-    /// Whether the font's matrix turns its glyphs over.
-    pub(crate) flipped: bool,
 }
 
 impl GlyphStand {
     /// A font that renders its glyphs at the `Tf` size.
     #[cfg(test)]
-    pub(crate) const PLAIN: GlyphStand = GlyphStand {
-        scale: 1.0,
-        flipped: false,
-    };
+    pub(crate) const PLAIN: GlyphStand = GlyphStand { scale: 1.0 };
 
     /// How the glyphs of the font named `font` stand, from the Type3 fonts'
-    /// `scales` and `flips`.
+    /// `scales`.
     ///
     /// The scale comes from the whole font's `/FontBBox`, so a glyph may
     /// render smaller or larger than it says: one that says larger than
     /// the nominal em is judged at the nominal em, as before the scale, and
     /// one that says smaller is held at either em (lawkitt/pdf-inspector#36).
-    pub(crate) fn of(
-        font: &str,
-        scales: &HashMap<String, f32>,
-        flips: &HashSet<String>,
-    ) -> GlyphStand {
+    pub(crate) fn of(font: &str, scales: &HashMap<String, f32>) -> GlyphStand {
         GlyphStand {
             scale: scales.get(font).copied().unwrap_or(1.0).min(1.0),
-            flipped: flips.contains(font),
         }
     }
 }
@@ -143,12 +135,10 @@ impl Baseline {
             horizontal_scale * combined[0],
             horizontal_scale * combined[1],
         ];
-        // A negative size turns the glyphs around, and so does the font's
-        // matrix: both turn them back.
-        let turned = (size < 0.0) != stand.flipped;
+        // A negative size turns the glyphs around.
         let stand_at = |scale: f32| {
             let rendered = size.abs() * scale.abs();
-            let side = if turned { -rendered } else { rendered };
+            let side = if size < 0.0 { -rendered } else { rendered };
             (
                 rendered * combined[2].hypot(combined[3]),
                 glyph_up(step, [combined[2], combined[3]], side),

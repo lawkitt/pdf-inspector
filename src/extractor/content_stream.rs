@@ -1328,11 +1328,7 @@ pub(crate) fn extract_page_text_items_with_options(
                                     w_ts_opt.unwrap_or(estimate_ts),
                                     (
                                         current_font_size,
-                                        GlyphStand::of(
-                                            &current_font,
-                                            &type3_scales,
-                                            &type3_y_flips,
-                                        ),
+                                        GlyphStand::of(&current_font, &type3_scales),
                                     ),
                                     [char_spacing, word_spacing],
                                     &combined,
@@ -1485,11 +1481,7 @@ pub(crate) fn extract_page_text_items_with_options(
                                     GlyphPen::new(
                                         font,
                                         current_font_size,
-                                        GlyphStand::of(
-                                            &current_font,
-                                            &type3_scales,
-                                            &type3_y_flips,
-                                        ),
+                                        GlyphStand::of(&current_font, &type3_scales),
                                         [char_spacing, word_spacing],
                                         &combined,
                                         horizontal_scale,
@@ -1925,11 +1917,7 @@ pub(crate) fn extract_page_text_items_with_options(
                                                 .unwrap_or(element_estimate_ts),
                                             (
                                                 current_font_size,
-                                                GlyphStand::of(
-                                                    &current_font,
-                                                    &type3_scales,
-                                                    &type3_y_flips,
-                                                ),
+                                                GlyphStand::of(&current_font, &type3_scales),
                                             ),
                                             [char_spacing, word_spacing],
                                             &combined,
@@ -2030,11 +2018,7 @@ pub(crate) fn extract_page_text_items_with_options(
                                             GlyphPen::new(
                                                 font,
                                                 current_font_size,
-                                                GlyphStand::of(
-                                                    &current_font,
-                                                    &type3_scales,
-                                                    &type3_y_flips,
-                                                ),
+                                                GlyphStand::of(&current_font, &type3_scales),
                                                 [char_spacing, word_spacing],
                                                 &glyph_origin,
                                                 horizontal_scale,
@@ -2401,7 +2385,7 @@ pub(crate) fn extract_page_text_items_with_options(
                             w_ts_opt.unwrap_or(estimate_ts),
                             (
                                 current_font_size,
-                                GlyphStand::of(&current_font, &type3_scales, &type3_y_flips),
+                                GlyphStand::of(&current_font, &type3_scales),
                             ),
                             [char_spacing, word_spacing],
                             &combined,
@@ -2499,11 +2483,7 @@ pub(crate) fn extract_page_text_items_with_options(
                                     GlyphPen::new(
                                         font,
                                         current_font_size,
-                                        GlyphStand::of(
-                                            &current_font,
-                                            &type3_scales,
-                                            &type3_y_flips,
-                                        ),
+                                        GlyphStand::of(&current_font, &type3_scales),
                                         [char_spacing, word_spacing],
                                         &combined,
                                         horizontal_scale,

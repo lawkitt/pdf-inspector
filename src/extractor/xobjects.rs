@@ -1021,11 +1021,7 @@ fn extract_form_xobject_text_inner(
                                     GlyphPen::new(
                                         font,
                                         current_font_size,
-                                        GlyphStand::of(
-                                            &current_font,
-                                            &type3_scales,
-                                            &type3_y_flips,
-                                        ),
+                                        GlyphStand::of(&current_font, &type3_scales),
                                         [char_spacing, word_spacing],
                                         &combined,
                                         horizontal_scale,
@@ -1453,11 +1449,7 @@ fn extract_form_xobject_text_inner(
                                             GlyphPen::new(
                                                 font,
                                                 current_font_size,
-                                                GlyphStand::of(
-                                                    &current_font,
-                                                    &type3_scales,
-                                                    &type3_y_flips,
-                                                ),
+                                                GlyphStand::of(&current_font, &type3_scales),
                                                 [char_spacing, word_spacing],
                                                 &glyph_origin,
                                                 horizontal_scale,
