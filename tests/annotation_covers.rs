@@ -46,8 +46,10 @@ fn width(text: &str, tc: f32) -> f32 {
 
 /// A one-page PDF showing `content` after the control paragraph, with
 /// `/F1` a proportional font with width metrics, `/F2` one without, `/F3`
-/// a two-byte (Identity-H) font with the same widths, the forms `/X1`, …
-/// showing `forms`, and `marks` as the page's annotations.
+/// a two-byte (Identity-H) font with the same widths, `/F4` a Type3 font
+/// for the digits whose glyphs stand a tenth of its em high (see
+/// [`TYPE3_ADVANCE`]), the forms `/X1`, … showing `forms`, and `marks` as
+/// the page's annotations.
 fn pdf(content: &str, forms: &[&str], marks: Vec<Dictionary>) -> Vec<u8> {
     let mut doc = Document::with_version("1.7");
     let pages_id = doc.new_object_id();
@@ -92,7 +94,8 @@ endcmap CMapName currentdict /CMap defineresource pop end end"
         "DescendantFonts" => vec![cid_font.into()],
         "ToUnicode" => to_unicode,
     });
-    let fonts = dictionary! { "F1" => f1, "F2" => f2, "F3" => f3 };
+    let f4 = type3_digits(&mut doc);
+    let fonts = dictionary! { "F1" => f1, "F2" => f2, "F3" => f3, "F4" => f4 };
     let mut xobjects = Dictionary::new();
     for (i, form) in forms.iter().enumerate() {
         let form_id = doc.add_object(Stream::new(
@@ -127,6 +130,49 @@ endcmap CMapName currentdict /CMap defineresource pop end end"
     let mut out = Vec::new();
     doc.save_to(&mut out).expect("the test PDF saves");
     out
+}
+
+/// A Type3 glyph's advance, in its 1/1000 font units.
+const TYPE3_ADVANCE: i64 = 60;
+
+/// A Type3 font for the digits `0`–`9` whose matrix is a thousandth and
+/// whose glyph box is 100 units high: at `120 Tf` its glyphs stand 12
+/// points high, each 7.2 points wide.
+fn type3_digits(doc: &mut Document) -> lopdf::ObjectId {
+    let names = [
+        "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
+    ];
+    let mut procs = Dictionary::new();
+    for name in names {
+        let glyph = doc.add_object(Stream::new(
+            dictionary! {},
+            format!("{TYPE3_ADVANCE} 0 0 0 {TYPE3_ADVANCE} 100 d1 0 0 {TYPE3_ADVANCE} 100 re f")
+                .into_bytes(),
+        ));
+        procs.set(name, glyph);
+    }
+    let mut differences: Vec<Object> = vec![48.into()];
+    differences.extend(names.iter().map(|&name| Object::Name(name.into())));
+    let to_unicode = doc.add_object(Stream::new(
+        dictionary! {},
+        b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap \
+/CMapName /Digits-UCS def /CMapType 2 def \
+1 begincodespacerange <00> <FF> endcodespacerange \
+1 beginbfrange <30> <39> <0030> endbfrange \
+endcmap CMapName currentdict /CMap defineresource pop end end"
+            .to_vec(),
+    ));
+    doc.add_object(dictionary! {
+        "Type" => "Font", "Subtype" => "Type3",
+        "FontMatrix" => nums(&[0.001, 0.0, 0.0, 0.001, 0.0, 0.0]),
+        "FontBBox" => vec![0.into(), 0.into(), TYPE3_ADVANCE.into(), 100.into()],
+        "CharProcs" => procs,
+        "Encoding" => dictionary! { "Type" => "Encoding", "Differences" => differences },
+        "FirstChar" => 48, "LastChar" => 57,
+        "Widths" => vec![Object::Integer(TYPE3_ADVANCE); 10],
+        "ToUnicode" => to_unicode,
+        "Resources" => dictionary! {},
+    })
 }
 
 fn nums(values: &[f32]) -> Object {
@@ -318,7 +364,7 @@ fn black_square(area: [f32; 4]) -> Dictionary {
 /// from `origin` at the test size, a quarter em under its baseline to an
 /// em over it: its corners' bounds, `grow` wider each side.
 fn turned_box(origin: [f32; 2], degrees: f32, from: f32, to: f32, grow: f32) -> [f32; 4] {
-    let (sin, cos) = degrees.to_radians().sin_cos();
+    let [sin, cos] = sin_cos(degrees);
     let corners = [(from, -0.25), (to, -0.25), (to, 1.0), (from, 1.0)].map(|(t, s)| {
         [
             origin[0] + t * cos - s * SIZE * sin,
@@ -333,9 +379,15 @@ fn turned_box(origin: [f32; 2], degrees: f32, from: f32, to: f32, grow: f32) -> 
     [lo[0] - grow, lo[1] - grow, hi[0] + grow, hi[1] + grow]
 }
 
+/// The sine and cosine of `degrees`, exact at a quarter turn.
+fn sin_cos(degrees: f32) -> [f32; 2] {
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    [sin, cos].map(|v| if v.abs() < 1e-6 { 0.0 } else { v })
+}
+
 /// `Tm` setting a run at `degrees` from `origin`.
 fn turned_tm(origin: [f32; 2], degrees: f32) -> String {
-    let (sin, cos) = degrees.to_radians().sin_cos();
+    let [sin, cos] = sin_cos(degrees);
     format!("{cos} {sin} {} {cos} {} {} Tm", -sin, origin[0], origin[1])
 }
 
@@ -455,5 +507,99 @@ fn a_turned_run_of_a_font_with_no_metrics_under_a_mark_is_left_out() {
     );
     let (md, hidden) = read(&pdf);
     assert_left_out(&md, &[word]);
+    assert_eq!(hidden, 1, "{md}");
+}
+
+#[test]
+fn digits_up_the_page_after_the_pen_moved_back_are_judged_by_their_glyphs() {
+    // `[(WWWWWWWW1234) -run] TJ` at 90 degrees: the run's page box has no
+    // height, but its glyphs paint up the page.
+    let at = [540.0, 300.0];
+    let back = (width("WWWWWWWW1234", 0.0) / SIZE * 1000.0).round();
+    let from = width("WWWWWWWW", 0.0);
+    let pdf = pdf(
+        &format!(
+            "BT /F1 12 Tf 0 g {} [(WWWWWWWW1234) {back}] TJ ET",
+            turned_tm(at, 90.0)
+        ),
+        &[],
+        vec![redact(turned_box(
+            at,
+            90.0,
+            from,
+            from + width("1234", 0.0),
+            0.5,
+        ))],
+    );
+    let (md, hidden) = read(&pdf);
+    assert!(md.contains("WWWWWWWW"), "the W's went:\n{md}");
+    assert_left_out(&md, &["1234"]);
+    assert_eq!(hidden, 1, "{md}");
+}
+
+#[test]
+fn a_mark_over_upright_digits_of_a_span_that_starts_upside_down_takes_it() {
+    // The span's first show is upside down; its digits, shown upright
+    // further down the page, lie under the mark.
+    let pdf = pdf(
+        "BT /F1 12 Tf 0 g -1 0 0 -1 300 600 Tm /Span << /ActualText (Label:1234) >> BDC \
+         (Label:) Tj 1 0 0 1 100 400 Tm (1234) Tj EMC ET",
+        &[],
+        vec![redact([99.0, 397.0, 130.0, 412.0])],
+    );
+    let (md, hidden) = read(&pdf);
+    assert_left_out(&md, &["Label", "1234"]);
+    assert_eq!(hidden, 1, "{md}");
+}
+
+#[test]
+fn digits_of_a_mirrored_sheared_run_under_a_mark_are_left_out() {
+    // `0 1 1 0.25` reads up the page with its glyphs on its right, leaning:
+    // the digits lie at x 77..92, y 394..421, inside the mark.
+    let pdf = pdf(
+        "BT /F1 12 Tf 0 g 0 1 1 0.25 80 300 Tm (WWWWWWWW 1234) Tj ET",
+        &[],
+        vec![redact([76.0, 393.0, 94.0, 425.0])],
+    );
+    let (md, hidden) = read(&pdf);
+    assert!(md.contains("WWWWWWWW"), "the W's went:\n{md}");
+    assert_left_out(&md, &["1234"]);
+    assert_eq!(hidden, 1, "{md}");
+}
+
+#[test]
+fn a_mark_over_exactly_half_of_a_word_up_the_page_takes_it() {
+    // `1234` up the page from (540, 300) is judged over x 528..543: the
+    // mark holds exactly half of it; a tenth of a point less holds under
+    // half of the word and of each digit.
+    let at = [540.0, 300.0];
+    let page = |left: f32| {
+        pdf(
+            &format!("BT /F1 12 Tf 0 g {} (1234) Tj ET", turned_tm(at, 90.0)),
+            &[],
+            vec![redact([left, 299.0, 544.0, 330.0])],
+        )
+    };
+    let (md, hidden) = read(&page(535.5));
+    assert_left_out(&md, &["1234"]);
+    assert_eq!(hidden, 1, "{md}");
+    let (md, hidden) = read(&page(535.6));
+    assert!(md.contains("1234"), "under half took it:\n{md}");
+    assert_eq!(hidden, 0, "{md}");
+}
+
+#[test]
+fn a_type3_run_up_the_page_is_judged_by_its_rendered_size() {
+    // `120 Tf` of a font whose glyphs stand a tenth of an em high: the run
+    // is 12 points across, and a mark that tight holds all of it.
+    let at = [540.0, 300.0];
+    let length = 4.0 * TYPE3_ADVANCE as f32 * 0.12;
+    let pdf = pdf(
+        &format!("BT /F4 120 Tf 0 g {} (5678) Tj ET", turned_tm(at, 90.0)),
+        &[],
+        vec![redact([527.0, 299.0, 544.0, 301.0 + length])],
+    );
+    let (md, hidden) = read(&pdf);
+    assert_left_out(&md, &["5678"]);
     assert_eq!(hidden, 1, "{md}");
 }
