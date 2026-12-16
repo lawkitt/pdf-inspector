@@ -109,7 +109,9 @@ version and date. Earlier releases are described in their
   each show of a span carrying on from where the last (painted, invisible
   or a plain run) left it until the text position is set again, and left
   to right by its own widths, as `main` laid it out; a plain run is
-  measured left to right (lawkitt/mdoc#1874, lawkitt/mdoc#1877).
+  measured as on `main`. What is measured besides `main`'s glyphs only
+  adds: a mark over it takes the span, which is still placed by `main`'s
+  glyphs (lawkitt/mdoc#1874, lawkitt/mdoc#1877).
   `include_invisible` does not bring covered words back. A form field's
   value under such a mark is left out the same way, and a page with more
   covering marks than are read is covered whole. Rules ported from
