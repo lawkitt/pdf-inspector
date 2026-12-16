@@ -50,8 +50,12 @@ fn width(text: &str, tc: f32) -> f32 {
 /// for the digits whose glyphs stand a tenth of its em high (see
 /// [`TYPE3_ADVANCE`]), `/F5` a Type3 font for the digits whose matrix
 /// turns its glyphs over (shown through a y-flipped text matrix, they
-/// stand upright), `/F6` a font whose every width is zero, the forms
-/// `/X1`, … showing `forms`, and `marks` as the page's annotations.
+/// stand upright), `/F6` a font whose every width is zero, `/F7` a Type3
+/// font for the digits whose glyphs stand half its font box high (see
+/// [`small_digits`]), `/F8` a Type3 font for the digits whose matrix turns
+/// its glyphs over and lifts them an em, so they stand upright over the
+/// baseline, the forms `/X1`, … showing `forms`, and `marks` as the page's
+/// annotations.
 fn pdf(content: &str, forms: &[&str], marks: Vec<Dictionary>) -> Vec<u8> {
     let mut doc = Document::with_version("1.7");
     let pages_id = doc.new_object_id();
@@ -102,8 +106,16 @@ endcmap CMapName currentdict /CMap defineresource pop end end"
         "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica",
         "FirstChar" => 0, "LastChar" => 255, "Widths" => vec![Object::Integer(0); 256],
     });
+    let f7 = small_digits(&mut doc);
+    let f8 = type3_font(
+        &mut doc,
+        [0.001, 0.0, 0.0, -0.001, 0.0, 1.0],
+        [1000, 1000],
+        600,
+    );
     let fonts = dictionary! {
         "F1" => f1, "F2" => f2, "F3" => f3, "F4" => f4, "F5" => f5, "F6" => f6,
+        "F7" => f7, "F8" => f8,
     };
     let mut xobjects = Dictionary::new();
     for (i, form) in forms.iter().enumerate() {
@@ -149,6 +161,31 @@ const TYPE3_ADVANCE: i64 = 60;
 /// wide and whose glyph box is `height` units high. With `0.001` and
 /// `100`, at `120 Tf` its glyphs stand 12 points high.
 fn type3_digits(doc: &mut Document, scale_y: f32, height: i64, advance: i64) -> lopdf::ObjectId {
+    type3_font(
+        doc,
+        [0.001, 0.0, 0.0, scale_y, 0.0, 0.0],
+        [height, height],
+        advance,
+    )
+}
+
+/// A Type3 font for the digits whose matrix is the identity, whose font
+/// box is 100 units high and whose glyphs are boxes 50 units wide and
+/// high: its matrix and font box tell a scale of 100, but at `0.12 Tf` its
+/// glyphs stand 6 points high, half of the 12 that scale says.
+fn small_digits(doc: &mut Document) -> lopdf::ObjectId {
+    type3_font(doc, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], [100, 50], 50)
+}
+
+/// A Type3 font for the digits `0`–`9` under `matrix`, whose font box is
+/// `box_height` units high and whose glyphs are boxes `advance` units wide
+/// and `glyph_height` high, from the baseline up in glyph space.
+fn type3_font(
+    doc: &mut Document,
+    matrix: [f32; 6],
+    [box_height, height]: [i64; 2],
+    advance: i64,
+) -> lopdf::ObjectId {
     let names = [
         "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
     ];
@@ -174,8 +211,8 @@ endcmap CMapName currentdict /CMap defineresource pop end end"
     ));
     doc.add_object(dictionary! {
         "Type" => "Font", "Subtype" => "Type3",
-        "FontMatrix" => nums(&[0.001, 0.0, 0.0, scale_y, 0.0, 0.0]),
-        "FontBBox" => vec![0.into(), 0.into(), advance.into(), height.into()],
+        "FontMatrix" => nums(&matrix),
+        "FontBBox" => vec![0.into(), 0.into(), advance.into(), box_height.into()],
         "CharProcs" => procs,
         "Encoding" => dictionary! { "Type" => "Encoding", "Differences" => differences },
         "FirstChar" => 48, "LastChar" => 57,
@@ -813,4 +850,81 @@ fn a_mark_over_the_line_under_an_actual_text_span_leaves_the_span() {
     assert!(md.contains("Account:1234"), "the span went:\n{md}");
     assert_left_out(&md, &["Under"]);
     assert_eq!(hidden, 1, "{md}");
+}
+
+#[test]
+fn a_tight_mark_over_a_span_of_a_type3_font_lifted_by_its_matrix_takes_it() {
+    // The matrix turns the glyphs over and lifts them an em: they stand
+    // upright over the baseline at y 300, at y 300..312 and 7.2 across,
+    // exactly under the mark (lawkitt/pdf-inspector#36, Codex 1).
+    let y = 300.0;
+    let length = 4.0 * 7.2;
+    let pdf = pdf(
+        &format!(
+            "BT /F8 12 Tf 0 g {LEFT} {y} Td /Span << /ActualText (4321) >> BDC \
+             (4321) Tj EMC ET"
+        ),
+        &[],
+        vec![redact([LEFT, y, LEFT + length, y + 12.0])],
+    );
+    let (md, hidden) = read(&pdf);
+    assert_left_out(&md, &["4321"]);
+    assert_eq!(hidden, 1, "{md}");
+}
+
+#[test]
+fn a_tight_mark_over_a_span_of_a_type3_font_smaller_than_its_box_takes_it() {
+    // At `0.12 Tf` the digits stand 6 points high and 6 across, half of
+    // the 12 their font box and matrix tell, exactly under the mark
+    // (lawkitt/pdf-inspector#36, Codex 2).
+    let y = 300.0;
+    let pdf = pdf(
+        &format!(
+            "BT /F7 0.12 Tf 0 g {LEFT} {y} Td /Span << /ActualText (8642) >> BDC \
+             (8642) Tj EMC ET"
+        ),
+        &[],
+        vec![redact([LEFT, y, LEFT + 24.0, y + 6.0])],
+    );
+    let (md, hidden) = read(&pdf);
+    assert_left_out(&md, &["8642"]);
+    assert_eq!(hidden, 1, "{md}");
+}
+
+#[test]
+fn a_mark_under_a_flat_stroked_glyph_turned_around_takes_its_span() {
+    // At `0 Tz` the `7` has no width; at `-12 Tf` it hangs under its
+    // baseline at y 400, a stroke at x 300 down to y 391, under the mark
+    // (lawkitt/pdf-inspector#36, Codex 3).
+    let pdf = pdf(
+        &format!(
+            "BT /F1 12 Tf 0 g {LEFT} 600 Td /Span << /ActualText (Flat:7) >> BDC \
+             (Flat:) Tj 0 Tz 1 Tr 0 G /F1 -12 Tf 1 0 0 1 300 400 Tm (7) Tj EMC ET"
+        ),
+        &[],
+        vec![redact([299.0, 386.0, 301.0, 397.0])],
+    );
+    let (md, hidden) = read(&pdf);
+    assert_left_out(&md, &["Flat", "7"]);
+    assert_eq!(hidden, 1, "{md}");
+}
+
+#[test]
+fn a_sliver_over_a_digit_of_a_type3_font_far_from_its_matrix_leaves_the_span() {
+    // `110 Tf` of a font whose glyphs stand a tenth of an em high: the
+    // digits stand 11 points high and 6.6 across; the mark covers a
+    // quarter of the first.
+    let y = 300.0;
+    let digits = LEFT + width("Locker:", 0.0);
+    let pdf = pdf(
+        &format!(
+            "BT 0 g {LEFT} {y} Td /Span << /ActualText (Locker:2468) >> BDC \
+             /F1 12 Tf (Locker:) Tj /F4 110 Tf (2468) Tj EMC ET"
+        ),
+        &[],
+        vec![redact([digits, y - 6.0, digits + 0.25 * 6.6, y + 15.0])],
+    );
+    let (md, hidden) = read(&pdf);
+    assert!(md.contains("Locker:2468"), "the span went:\n{md}");
+    assert_eq!(hidden, 0, "{md}");
 }

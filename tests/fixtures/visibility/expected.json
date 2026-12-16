@@ -614,10 +614,7 @@
         {
           "hidden_stretches": 1,
           "in": [
-            "typethreetaila",
-            "locker",
-            "2468",
-            "typethreetailb"
+            "typethreetail"
           ],
           "invisible_stretches": 0,
           "needs_ocr": false,
