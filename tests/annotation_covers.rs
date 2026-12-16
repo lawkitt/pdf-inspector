@@ -48,8 +48,10 @@ fn width(text: &str, tc: f32) -> f32 {
 /// `/F1` a proportional font with width metrics, `/F2` one without, `/F3`
 /// a two-byte (Identity-H) font with the same widths, `/F4` a Type3 font
 /// for the digits whose glyphs stand a tenth of its em high (see
-/// [`TYPE3_ADVANCE`]), the forms `/X1`, … showing `forms`, and `marks` as
-/// the page's annotations.
+/// [`TYPE3_ADVANCE`]), `/F5` a Type3 font for the digits whose matrix
+/// turns its glyphs over (shown through a y-flipped text matrix, they
+/// stand upright), `/F6` a font whose every width is zero, the forms
+/// `/X1`, … showing `forms`, and `marks` as the page's annotations.
 fn pdf(content: &str, forms: &[&str], marks: Vec<Dictionary>) -> Vec<u8> {
     let mut doc = Document::with_version("1.7");
     let pages_id = doc.new_object_id();
@@ -94,8 +96,15 @@ endcmap CMapName currentdict /CMap defineresource pop end end"
         "DescendantFonts" => vec![cid_font.into()],
         "ToUnicode" => to_unicode,
     });
-    let f4 = type3_digits(&mut doc);
-    let fonts = dictionary! { "F1" => f1, "F2" => f2, "F3" => f3, "F4" => f4 };
+    let f4 = type3_digits(&mut doc, 0.001, 100, TYPE3_ADVANCE);
+    let f5 = type3_digits(&mut doc, -0.001, 1000, 556);
+    let f6 = doc.add_object(dictionary! {
+        "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica",
+        "FirstChar" => 0, "LastChar" => 255, "Widths" => vec![Object::Integer(0); 256],
+    });
+    let fonts = dictionary! {
+        "F1" => f1, "F2" => f2, "F3" => f3, "F4" => f4, "F5" => f5, "F6" => f6,
+    };
     let mut xobjects = Dictionary::new();
     for (i, form) in forms.iter().enumerate() {
         let form_id = doc.add_object(Stream::new(
@@ -135,10 +144,11 @@ endcmap CMapName currentdict /CMap defineresource pop end end"
 /// A Type3 glyph's advance, in its 1/1000 font units.
 const TYPE3_ADVANCE: i64 = 60;
 
-/// A Type3 font for the digits `0`–`9` whose matrix is a thousandth and
-/// whose glyph box is 100 units high: at `120 Tf` its glyphs stand 12
-/// points high, each 7.2 points wide.
-fn type3_digits(doc: &mut Document) -> lopdf::ObjectId {
+/// A Type3 font for the digits `0`–`9` whose matrix scales by a
+/// thousandth across and `scale_y` up, whose glyphs are `advance` units
+/// wide and whose glyph box is `height` units high. With `0.001` and
+/// `100`, at `120 Tf` its glyphs stand 12 points high.
+fn type3_digits(doc: &mut Document, scale_y: f32, height: i64, advance: i64) -> lopdf::ObjectId {
     let names = [
         "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
     ];
@@ -146,7 +156,7 @@ fn type3_digits(doc: &mut Document) -> lopdf::ObjectId {
     for name in names {
         let glyph = doc.add_object(Stream::new(
             dictionary! {},
-            format!("{TYPE3_ADVANCE} 0 0 0 {TYPE3_ADVANCE} 100 d1 0 0 {TYPE3_ADVANCE} 100 re f")
+            format!("{advance} 0 0 0 {advance} {height} d1 0 0 {advance} {height} re f")
                 .into_bytes(),
         ));
         procs.set(name, glyph);
@@ -164,12 +174,12 @@ endcmap CMapName currentdict /CMap defineresource pop end end"
     ));
     doc.add_object(dictionary! {
         "Type" => "Font", "Subtype" => "Type3",
-        "FontMatrix" => nums(&[0.001, 0.0, 0.0, 0.001, 0.0, 0.0]),
-        "FontBBox" => vec![0.into(), 0.into(), TYPE3_ADVANCE.into(), 100.into()],
+        "FontMatrix" => nums(&[0.001, 0.0, 0.0, scale_y, 0.0, 0.0]),
+        "FontBBox" => vec![0.into(), 0.into(), advance.into(), height.into()],
         "CharProcs" => procs,
         "Encoding" => dictionary! { "Type" => "Encoding", "Differences" => differences },
         "FirstChar" => 48, "LastChar" => 57,
-        "Widths" => vec![Object::Integer(TYPE3_ADVANCE); 10],
+        "Widths" => vec![Object::Integer(advance); 10],
         "ToUnicode" => to_unicode,
         "Resources" => dictionary! {},
     })
@@ -601,5 +611,94 @@ fn a_type3_run_up_the_page_is_judged_by_its_rendered_size() {
     );
     let (md, hidden) = read(&pdf);
     assert_left_out(&md, &["5678"]);
+    assert_eq!(hidden, 1, "{md}");
+}
+
+#[test]
+fn a_mark_over_an_upright_span_of_a_type3_font_turned_over_twice_takes_it() {
+    // The font's matrix turns its glyphs over and the text matrix turns
+    // them back: they stand over the baseline, under the mark.
+    let y = 300.0;
+    let pdf = pdf(
+        &format!(
+            "BT /F5 12 Tf 0 g 1 0 0 -1 {LEFT} {y} Tm /Span << /ActualText (2468) >> BDC \
+             (2468) Tj EMC ET"
+        ),
+        &[],
+        vec![redact(over(LEFT, LEFT + 4.0 * 0.556 * SIZE, y))],
+    );
+    let (md, hidden) = read(&pdf);
+    assert_left_out(&md, &["2468"]);
+    assert_eq!(hidden, 1, "{md}");
+}
+
+#[test]
+fn digits_of_a_form_s_run_turned_around_in_a_font_with_no_metrics_are_left_out() {
+    // Upside down in a form: which way the run reads is not recorded, so
+    // it goes whole rather than lose the word beside the mark.
+    let pdf = pdf(
+        "q /X1 Do Q",
+        &["BT /F2 12 Tf 0 g -1 0 0 -1 400 400 Tm (1234 KEEP) Tj ET"],
+        vec![redact([372.0, 387.0, 401.0, 404.0])],
+    );
+    let (md, hidden) = read(&pdf);
+    assert_left_out(&md, &["1234"]);
+    assert_eq!(hidden, 1, "{md}");
+}
+
+#[test]
+fn a_mark_over_turned_digits_after_a_glyph_of_no_size_takes_the_span() {
+    // The span's first show is set at size 0; its label and digits run up
+    // the page apart, the digits under the mark.
+    let digits = [400.0, 300.0];
+    let pdf = pdf(
+        &format!(
+            "BT /F1 0 Tf 0 g {} /Span << /ActualText (Lab:4321) >> BDC (L) Tj \
+             /F1 12 Tf (ab:) Tj {} (4321) Tj EMC ET",
+            turned_tm([540.0, 300.0], 90.0),
+            turned_tm(digits, 90.0)
+        ),
+        &[],
+        vec![redact(turned_box(
+            digits,
+            90.0,
+            0.0,
+            width("4321", 0.0),
+            1.0,
+        ))],
+    );
+    let (md, hidden) = read(&pdf);
+    assert_left_out(&md, &["Lab", "4321"]);
+    assert_eq!(hidden, 1, "{md}");
+}
+
+#[test]
+fn a_turned_run_whose_glyphs_have_no_width_under_a_mark_is_left_out() {
+    // Every width zero: the glyphs are measured where the pen stands.
+    let at = [540.0, 300.0];
+    let pdf = pdf(
+        &format!("BT /F6 12 Tf 0 g {} (9999) Tj ET", turned_tm(at, 90.0)),
+        &[],
+        vec![redact(turned_box(at, 90.0, 0.0, 0.0, 2.0))],
+    );
+    let (md, hidden) = read(&pdf);
+    assert_left_out(&md, &["9999"]);
+    assert_eq!(hidden, 1, "{md}");
+}
+
+#[test]
+fn a_mark_through_the_middle_of_an_oblique_word_takes_it() {
+    // `kkkk` at 45 degrees, its em 12 times the square root of two: the
+    // mark's right edge cuts the word's rectangle exactly in half.
+    let pdf = pdf(
+        "BT /F1 12 Tf 0 g 1 1 -1 1 100 400 Tm (kkkk) Tj ET",
+        &[],
+        vec![redact([80.0, 390.0, 107.5, 445.0])],
+    );
+    let (md, hidden) = read(&pdf);
+    assert!(
+        !md.split_whitespace().any(|w| w.chars().all(|c| c == 'k')),
+        "a k leaked:\n{md}"
+    );
     assert_eq!(hidden, 1, "{md}");
 }
