@@ -1068,8 +1068,15 @@ fn holds_glyph_at(frame: &Frame, cover: [f32; 4], glyph: &GlyphBox) -> bool {
         }
     }
     let Some(own) = Frame::of_glyph(glyph) else {
+        // With no `up` to stand by, touching its page box or the same
+        // turned over holds it.
         let [a0, b0, a1, b1] = cover;
-        return a0 <= glyph.right && glyph.left <= a1 && b0 <= glyph.top && glyph.bottom <= b1;
+        let [a, b] = glyph.baseline;
+        let turned = [a[1].min(b[1]) - glyph.em, a[1].max(b[1]) + 0.25 * glyph.em];
+        let touches = |[bottom, top]: [f32; 2]| b0 <= top && bottom <= b1;
+        return a0 <= glyph.right
+            && glyph.left <= a1
+            && (touches([glyph.bottom, glyph.top]) || touches(turned));
     };
     let [from, to] = glyph_along(&own, glyph);
     let base = own.place(glyph.baseline[0])[1];

@@ -32,9 +32,9 @@ use crate::types::FontWidthInfo;
 /// decoded, as under an ActualText span), the box of page space it paints,
 /// and, under an ActualText span, whose shows may differ, its own paint.
 /// The box is a quarter em under the baseline to an em over it in page y,
-/// as an upright run is judged, or the same turned over for a glyph that
-/// hangs under its baseline; a run set at another angle is judged along
-/// its own baseline instead, from `baseline` and `up`.
+/// as an upright run is judged and as `main` boxed every glyph; which side
+/// a glyph stands on is judged from `baseline` and `up`, and a run set at
+/// another angle along its own baseline.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct GlyphBox {
     pub(crate) text: String,
@@ -164,7 +164,7 @@ impl Baseline {
             ]
         };
         let (a, b) = (at(from), at(to));
-        let [bottom, top] = page_extent([a, b], self.em, self.up);
+        let [bottom, top] = page_extent([a, b], self.em);
         GlyphBox {
             text,
             left: a[0].min(b[0]),
@@ -181,21 +181,16 @@ impl Baseline {
 }
 
 /// Page y from a quarter `em` under a glyph's `baseline` to an `em` over
-/// it, turned over when `up` points down the page.
-fn page_extent([a, b]: [[f32; 2]; 2], em: f32, up: [f32; 2]) -> [f32; 2] {
-    let (under, over) = if up[1] < 0.0 {
-        (em, 0.25 * em)
-    } else {
-        (0.25 * em, em)
-    };
-    [a[1].min(b[1]) - under, a[1].max(b[1]) + over]
+/// it, as `main` boxed it.
+fn page_extent([a, b]: [[f32; 2]; 2], em: f32) -> [f32; 2] {
+    [a[1].min(b[1]) - 0.25 * em, a[1].max(b[1]) + em]
 }
 
 impl GlyphBox {
     /// The glyph at its `Tf` size, when its font's scale shrank it.
     pub(crate) fn at_nominal(&self) -> Option<GlyphBox> {
         let (em, up) = self.nominal?;
-        let [bottom, top] = page_extent(self.baseline, em, up);
+        let [bottom, top] = page_extent(self.baseline, em);
         Some(GlyphBox {
             bottom,
             top,
@@ -213,11 +208,11 @@ impl GlyphBox {
 /// side the y axis points to (the other one for a negative size, which
 /// turns the glyphs around), as long as `size` times what the y axis
 /// reaches across it. A baseline that goes nowhere takes the y axis itself,
-/// turned around for a negative size (lawkitt/pdf-inspector#36).
+/// as on `main`, whatever the size's sign (lawkitt/pdf-inspector#36).
 fn glyph_up(step: [f32; 2], y_axis: [f32; 2], size: f32) -> [f32; 2] {
     let length = step[0].hypot(step[1]);
     if length.is_nan() || length <= f32::EPSILON {
-        return [size * y_axis[0], size * y_axis[1]];
+        return [size.abs() * y_axis[0], size.abs() * y_axis[1]];
     }
     let across = [-step[1] / length, step[0] / length];
     let reach = y_axis[0] * across[0] + y_axis[1] * across[1];
