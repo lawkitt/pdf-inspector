@@ -274,12 +274,10 @@ impl<'a> GlyphPen<'a> {
     /// The pen of a run shown with `font` at `size`, its glyphs standing as
     /// `stand` says, with `Tc` and `Tw` of `spacing`, through `combined`
     /// (the text matrix, its rise applied, times the CTM) and
-    /// `horizontal_scale`; `None` for a font written top to bottom only (a
-    /// `-V` CMap of Adobe's), whose glyphs advance down the page. A font
-    /// that may be written either way (see
-    /// [`crate::types::VerticalMetrics::horizontal_too`]) keeps its pen, as a
-    /// font written left to right. The glyphs advance by `size` and stand
-    /// as tall as they render.
+    /// `horizontal_scale`, laid out left to right: a font that may be
+    /// written top to bottom may be drawn left to right too (see
+    /// [`crate::types::FontWidthInfo::vertical`]). The glyphs advance by
+    /// `size` and stand as tall as they render.
     pub(crate) fn new(
         font: &'a FontWidthInfo,
         size: f32,
@@ -287,23 +285,8 @@ impl<'a> GlyphPen<'a> {
         spacing: [f32; 2],
         combined: &[f32; 6],
         horizontal_scale: f32,
-    ) -> Option<Self> {
-        font.vertical
-            .as_ref()
-            .is_none_or(|vertical| vertical.horizontal_too)
-            .then(|| Self::across(font, size, stand, spacing, combined, horizontal_scale))
-    }
-
-    /// The pen of [`GlyphPen::new`], laid out left to right whichever way
-    /// `font` is written.
-    fn across(
-        font: &'a FontWidthInfo,
-        size: f32,
-        stand: GlyphStand,
-        [char_spacing, word_spacing]: [f32; 2],
-        combined: &[f32; 6],
-        horizontal_scale: f32,
     ) -> Self {
+        let [char_spacing, word_spacing] = spacing;
         GlyphPen {
             font,
             size,
@@ -362,12 +345,11 @@ impl<'a> GlyphPen<'a> {
 }
 
 /// Append the boxes of the `codes` glyphs `raw` paints under an ActualText
-/// span, each in `paint`: measured when `font` has width metrics, down the
-/// page from `offset` (see [`vertical_glyphs`]) when it may be written top
-/// to bottom, and left to right as well when that is in doubt, else an
-/// equal share of `advance_ts`, the show's estimated advance (see
-/// [`estimate_glyphs`]). `spacing` is `Tc` and `Tw`; the glyphs stand at
-/// `size` as `stand` says.
+/// span, each in `paint`: measured when `font` has width metrics (left to
+/// right, and when it may be written top to bottom down the page from
+/// `offset` as well, see [`vertical_glyphs`]), else an equal share of
+/// `advance_ts`, the show's estimated advance (see [`estimate_glyphs`]).
+/// `spacing` is `Tc` and `Tw`; the glyphs stand at `size` as `stand` says.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn record_span_show(
     font: Option<&FontWidthInfo>,
@@ -385,19 +367,11 @@ pub(crate) fn record_span_show(
     if let Some(font) = font.filter(|font| font.vertical.is_some()) {
         let line = ((size, stand), combined, horizontal_scale, paint);
         vertical_glyphs(font, raw, line, (offset, spacing[0]), out);
-        if font
-            .vertical
-            .as_ref()
-            .is_some_and(|vertical| vertical.horizontal_too)
-        {
-            let pen = GlyphPen::across(font, size, stand, spacing, combined, horizontal_scale);
-            pen.painted(paint).measure(raw, 0.0, None, out);
-        }
+        let pen = GlyphPen::new(font, size, stand, spacing, combined, horizontal_scale);
+        pen.painted(paint).measure(raw, 0.0, None, out);
         return;
     }
-    match font
-        .and_then(|font| GlyphPen::new(font, size, stand, spacing, combined, horizontal_scale))
-    {
+    match font.map(|font| GlyphPen::new(font, size, stand, spacing, combined, horizontal_scale)) {
         Some(pen) => pen.painted(paint).measure(raw, 0.0, None, out),
         None => estimate_glyphs(
             codes,
@@ -434,10 +408,6 @@ impl VerticalPen {
         }
     }
 
-    /// Note a show in `font` that moved the text matrix from `before` to
-    /// `after`, `across` along x (text space, scaled), while a viewer's pen
-    /// moved `down` (text space; see [`vertical_advance_ts`]). A font
-    /// written left to right moves both alike.
     /// Start afresh at the text matrix's origin: the text position was set.
     pub(crate) fn restart(&mut self) {
         self.left_at = None;
@@ -460,6 +430,10 @@ impl VerticalPen {
         self.moved(font, moved, across, down);
     }
 
+    /// Note a show in `font` that moved the text matrix from `before` to
+    /// `after`, `across` along x (text space, scaled), while a viewer's pen
+    /// moved `down` (text space; see [`vertical_advance_ts`]). A font
+    /// written left to right moves both alike.
     pub(crate) fn moved(
         &mut self,
         font: Option<&FontWidthInfo>,
@@ -664,8 +638,7 @@ mod tests {
     fn glyphs_take_their_own_advances_with_the_spacing_after_them() {
         let font = helvetica_ish();
         let combined = [1.0, 0.0, 0.0, 1.0, 100.0, 700.0];
-        let pen =
-            GlyphPen::new(&font, 10.0, GlyphStand::PLAIN, [1.0, 2.0], &combined, 1.0).unwrap();
+        let pen = GlyphPen::new(&font, 10.0, GlyphStand::PLAIN, [1.0, 2.0], &combined, 1.0);
         let boxes = boxes_of(b"Wi 1", pen);
         let spans: Vec<(&str, f32, f32)> = boxes
             .iter()
@@ -692,8 +665,7 @@ mod tests {
     fn a_mirrored_pen_places_glyphs_towards_minus_x() {
         let font = helvetica_ish();
         let combined = [-1.0, 0.0, 0.0, 1.0, 200.0, 700.0];
-        let pen =
-            GlyphPen::new(&font, 10.0, GlyphStand::PLAIN, [0.0, 0.0], &combined, 1.0).unwrap();
+        let pen = GlyphPen::new(&font, 10.0, GlyphStand::PLAIN, [0.0, 0.0], &combined, 1.0);
         let boxes = boxes_of(b"Wi", pen);
         assert!((boxes[0].left - 190.56).abs() < 1e-3 && boxes[0].right == 200.0);
         assert!((boxes[1].left - 188.34).abs() < 1e-3);
@@ -705,8 +677,7 @@ mod tests {
     fn a_glyph_stands_across_its_baseline_on_the_y_axis_side() {
         let font = helvetica_ish();
         let up = |combined: [f32; 6], size: f32, scale: f32| {
-            let pen = GlyphPen::new(&font, size, GlyphStand::PLAIN, [0.0, 0.0], &combined, scale)
-                .unwrap();
+            let pen = GlyphPen::new(&font, size, GlyphStand::PLAIN, [0.0, 0.0], &combined, scale);
             boxes_of(b"W", pen)[0].up
         };
         // Upright, mirrored by `Tz` or the matrix: over the baseline.
@@ -726,8 +697,7 @@ mod tests {
         font.is_cid = true;
         font.widths = [(32u16, 250u16), (65, 500)].into_iter().collect();
         let combined = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
-        let pen =
-            GlyphPen::new(&font, 10.0, GlyphStand::PLAIN, [0.0, 5.0], &combined, 1.0).unwrap();
+        let pen = GlyphPen::new(&font, 10.0, GlyphStand::PLAIN, [0.0, 5.0], &combined, 1.0);
         let mut out = Vec::new();
         pen.measure(&[0, 32, 0, 65], 0.0, None, &mut out);
         // The space paints 2.5 and the A starts right after it.

@@ -1018,7 +1018,7 @@ fn extract_form_xobject_text_inner(
                             if let (true, Some(raw), Some(pen)) = (
                                 measure_glyphs,
                                 get_operand_bytes(show_operand),
-                                font_widths.get(&current_font).and_then(|font| {
+                                font_widths.get(&current_font).map(|font| {
                                     GlyphPen::new(
                                         font,
                                         current_font_size,
@@ -1451,7 +1451,7 @@ fn extract_form_xobject_text_inner(
                                     if let (true, Some(raw), Some(pen)) = (
                                         measure_glyphs,
                                         get_operand_bytes(element),
-                                        font_info.and_then(|font| {
+                                        font_info.map(|font| {
                                             GlyphPen::new(
                                                 font,
                                                 current_font_size,

@@ -102,16 +102,16 @@ version and date. Earlier releases are described in their
   baseline, and on either side in every other font (a Type3 font, an
   embedded program, a vertical font, a font box under the baseline), and
   at its `Tf` size or, where a Type3 font's matrix renders it smaller, at
-  that size too. A font written top to bottom (one of Adobe's predefined
-  `-V` CMaps) is measured down the page by its `/W2` and `/DW2` advances,
-  `TJ` offsets moving the pen down too, each show of a span carrying on
-  from where the last (painted, invisible or a plain run) left it until
-  the text position is set again; one that may be written either way
-  (another CMap name ending in `V`, an embedded CMap that says it is
-  written top to bottom, in its dictionary or its program, or cannot be
-  read, or a `/WMode` on the font dictionary, which viewers do not read)
-  is measured both ways in a span, and left to right by its own widths in
-  a plain run (lawkitt/mdoc#1874, lawkitt/mdoc#1877).
+  that size too. A font that may be written top to bottom (a CMap name
+  ending in `V`, `Identity-V` and Adobe's `-V` CMaps included, an embedded
+  CMap that says it is written top to bottom, in its dictionary or its
+  program, or cannot be read, or a `/WMode` on the font dictionary, which
+  viewers do not read) is measured both ways in a span: down the page by
+  its `/W2` and `/DW2` advances, `TJ` offsets moving the pen down too,
+  each show of a span carrying on from where the last (painted, invisible
+  or a plain run) left it until the text position is set again, and left
+  to right by its own widths, as `main` laid it out; a plain run is
+  measured left to right (lawkitt/mdoc#1874, lawkitt/mdoc#1877).
   `include_invisible` does not bring covered words back. A form field's
   value under such a mark is left out the same way, and a page with more
   covering marks than are read is covered whole. Rules ported from
