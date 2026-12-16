@@ -737,3 +737,42 @@ fn a_mark_over_upside_down_digits_of_an_upright_span_takes_the_span() {
     assert_left_out(&md, &["Upside", "1234"]);
     assert_eq!(hidden, 1, "{md}");
 }
+
+#[test]
+fn a_mark_over_a_turned_glyph_of_no_width_in_an_upright_span_takes_it() {
+    // The digit reads up the margin with no advance: it stands across
+    // x 528..540 at y 300, under the mark.
+    let pdf = pdf(
+        &format!(
+            "BT /F1 12 Tf 0 g {LEFT} 600 Td /Span << /ActualText (Zero:9) >> BDC \
+             (Zero:) Tj /F6 12 Tf 0 1 -1 0 540 300 Tm (9) Tj EMC ET"
+        ),
+        &[],
+        vec![redact([527.0, 299.75, 544.0, 307.0])],
+    );
+    let (md, hidden) = read(&pdf);
+    assert_left_out(&md, &["Zero", "9"]);
+    assert_eq!(hidden, 1, "{md}");
+}
+
+#[test]
+fn a_mark_over_exactly_half_of_an_upside_down_glyph_takes_its_span() {
+    // A `1` at 62.5 points hangs upside down from y 400 across x
+    // 55.25..90: the mark holds exactly half of it, then a hair under.
+    let page = |left: f32| {
+        pdf(
+            &format!(
+                "BT /F1 12 Tf 0 g {LEFT} 600 Td /Span << /ActualText (Half:1) >> BDC \
+                 (Half:) Tj /F1 62.5 Tf -1 0 0 -1 90 400 Tm (1) Tj EMC ET"
+            ),
+            &[],
+            vec![redact([left, 337.0, 91.0, 416.0])],
+        )
+    };
+    let (md, hidden) = read(&page(72.625));
+    assert_left_out(&md, &["Half"]);
+    assert_eq!(hidden, 1, "{md}");
+    let (md, hidden) = read(&page(72.75));
+    assert!(md.contains("Half:1"), "under half took it:\n{md}");
+    assert_eq!(hidden, 0, "{md}");
+}
