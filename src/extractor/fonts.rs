@@ -343,7 +343,7 @@ pub(crate) fn build_type3_y_flips(
 /// horizontal baseline, over it as the text matrix and size say: a Type1,
 /// MMType1, TrueType or Type0 font that embeds no program, so a viewer
 /// draws it with an upright substitute, written left to right (a Type0
-/// font's encoding a name ending in `-H`, no `/WMode 1`), with no
+/// font's encoding a name ending in `-H`, no `/WMode` but 0), with no
 /// `/FontMatrix` of its own, whose descriptor, when it has one, reads as a
 /// dictionary (a stream's, as viewers read it) and whose `/FontBBox`, when
 /// it gives one, reaches over a quarter em above the baseline
@@ -355,14 +355,27 @@ pub(crate) fn build_type3_y_flips(
 /// lie under the baseline, and a vertical font's glyphs hang under the
 /// pen. A descriptor or box it cannot read is in doubt. Its glyphs are
 /// judged on both sides of their baseline.
+///
+/// A show names its font as the text read from its resource name's bytes,
+/// so two names whose bytes are no UTF-8 may read the same (`/F#FE` and
+/// `/F#FF`). Such a name is in doubt, whatever its fonts are: an upright
+/// one may share it with one turned over, or with a Type3 font whose
+/// matrix flips its glyphs ([`build_type3_y_flips`], which only counts
+/// where the side is known, so in an upright font).
 pub(crate) fn build_upright_fonts(
     doc: &Document,
     fonts: &std::collections::BTreeMap<Vec<u8>, &lopdf::Dictionary>,
 ) -> std::collections::HashSet<String> {
-    fonts
-        .iter()
-        .filter(|(_, font)| font_is_upright(doc, font))
-        .map(|(name, _)| String::from_utf8_lossy(name).into_owned())
+    let mut upright = HashMap::new();
+    for (name, font) in fonts {
+        upright
+            .entry(String::from_utf8_lossy(name).into_owned())
+            .and_modify(|upright| *upright = false)
+            .or_insert_with(|| font_is_upright(doc, font));
+    }
+    upright
+        .into_iter()
+        .filter_map(|(name, upright)| upright.then_some(name))
         .collect()
 }
 
@@ -381,11 +394,10 @@ fn font_is_upright(doc: &Document, font: &lopdf::Dictionary) -> bool {
         Object::Reference(r) => doc.get_object(*r).ok().and_then(get_number),
         other => get_number(other),
     };
+    // A `/WMode` that is there but no number is in doubt.
     let vertical = font
         .get(b"WMode")
-        .ok()
-        .and_then(num)
-        .is_some_and(|mode| mode != 0.0);
+        .is_ok_and(|mode| num(mode).is_none_or(|mode| mode != 0.0));
     // A dictionary key, or a stream's dictionary, as PDFium and MuPDF read
     // a `/FontDescriptor`: `Err` when the key is there but unreadable.
     fn dict_at<'a>(
@@ -791,7 +803,7 @@ pub(crate) fn parse_type0_widths(
 /// from its CMap (lawkitt/pdf-inspector#36): its encoding is a name ending
 /// in `V` (`Identity-V`, one of Adobe's other `-V` CMaps, or any other),
 /// or an embedded CMap whose `/WMode` (in its dictionary or its program)
-/// is not 0, which uses a CMap whose name ends in `V`, or which cannot be
+/// is not 0 or no number, which uses a CMap whose name ends in `V`, or which cannot be
 /// read; or its font dictionary has a `/WMode` other than 0, a key no
 /// viewer reads. Such a font is judged both ways, down the page and left
 /// to right: `main` read `/WMode` from the font dictionary alone and laid
@@ -801,12 +813,13 @@ fn may_write_down(doc: &Document, font_dict: &lopdf::Dictionary) -> bool {
         Object::Reference(r) => doc.get_object(*r).ok().cloned(),
         other => Some(other.clone()),
     };
+    // A `/WMode` that is there but no number (a name, say) is in doubt.
     let vertical_mode = |dict: &lopdf::Dictionary| {
-        dict.get(b"WMode")
-            .ok()
-            .and_then(resolve)
-            .and_then(|o| get_number(&o))
-            .is_some_and(|mode| mode != 0.0)
+        dict.get(b"WMode").is_ok_and(|mode| {
+            resolve(mode)
+                .and_then(|o| get_number(&o))
+                .is_none_or(|mode| mode != 0.0)
+        })
     };
     vertical_mode(font_dict)
         || match font_dict.get(b"Encoding").ok().and_then(resolve) {

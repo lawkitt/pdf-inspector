@@ -100,14 +100,17 @@ version and date. Earlier releases are described in their
   left to right, whose descriptor (a dictionary, or a stream's) and font
   box can be read and whose font box reaches over a quarter em above the
   baseline, and on either side in every other font (a Type3 font, an
-  embedded program, a vertical font, a font box under the baseline), and
-  at its `Tf` size or, where a Type3 font's matrix renders it smaller, at
-  that size too. A font that may be written top to bottom (a CMap name
-  ending in `V`, `Identity-V` and Adobe's `-V` CMaps included, an embedded
-  CMap that says it is written top to bottom, in its dictionary or its
-  program, or cannot be read, or a `/WMode` on the font dictionary, which
-  viewers do not read) is measured both ways in a span: down the page by
-  its `/W2` and `/DW2` advances, `TJ` offsets moving the pen down too,
+  embedded program, a vertical font, a font box under the baseline, a
+  `/WMode` that is no number, a resource name that reads the same as
+  another font's once decoded, `/F#FE` and `/F#FF`), and at its `Tf` size
+  or, where a Type3 font's matrix renders it smaller, at that size too. A
+  font that may be written top to bottom (a CMap name ending in `V`,
+  `Identity-V` and Adobe's `-V` CMaps included, an embedded CMap that says
+  it is written top to bottom, or gives its `/WMode` as no number, in its
+  dictionary or its program, or cannot be read, or a `/WMode` on the font
+  dictionary, which viewers do not read) is measured both ways in a span:
+  down the page by its `/W2` and `/DW2` advances, `TJ` offsets moving the
+  pen down too,
   each show of a span carrying on from where the last (painted, invisible
   or a plain run) left it until the text position is set again, and left
   to right by its own widths, as `main` laid it out; a plain run is
