@@ -1212,6 +1212,84 @@ fn cover_cropbox_rotate() -> Fixture {
     }
 }
 
+/// A run set at `degrees` from `origin`: its show, and the page box of
+/// its stretch `from..to` along the baseline, a quarter em under the
+/// baseline to an em over it.
+fn turned_run(origin: [f32; 2], degrees: f32, text: &str) -> String {
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    format!(
+        "BT /F1 {SIZE} Tf 0 g {cos} {sin} {} {cos} {} {} Tm ({text}) Tj ET\n",
+        -sin, origin[0], origin[1]
+    )
+}
+
+fn turned_box(origin: [f32; 2], degrees: f32, from: f32, to: f32) -> Box4 {
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    let corners = [(from, -0.25), (to, -0.25), (to, 1.0), (from, 1.0)].map(|(t, s)| {
+        [
+            origin[0] + t * cos - s * SIZE * sin,
+            origin[1] + t * sin + s * SIZE * cos,
+        ]
+    });
+    corners
+        .iter()
+        .fold([f32::MAX, f32::MAX, f32::MIN, f32::MIN], |b, &[x, y]| {
+            [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)]
+        })
+}
+
+/// Case 11: runs set at an angle are judged in their own frame
+/// (lawkitt/mdoc#1874): a margin name reading up the page under a black
+/// square, a stamp at 30 degrees under a redaction, and a line reading down
+/// the page with a redaction over its middle word only. A margin word
+/// beside the square, under no mark, stays.
+fn cover_turned_run() -> Fixture {
+    let mut page = Page::new();
+    let name = "turnnamefirst turnnamelast";
+    let at = [560.0, 420.0];
+    page.content.push_str(&turned_run(at, 90.0, name));
+    page.annots.push(annot(
+        "Square",
+        grow(turned_box(at, 90.0, 0.0, text_width(name)), 1.0),
+        dictionary! { "IC" => nums(&[0.0]) },
+    ));
+    page.expected_out
+        .extend(["turnnamefirst".to_string(), "turnnamelast".to_string()]);
+    page.hidden += 1;
+    page.content
+        .push_str(&turned_run([530.0, 420.0], 90.0, "turnsidekept"));
+    page.visible_case(&["turnsidekept"]);
+
+    let stamp = "turnstampword";
+    let at = [300.0, 560.0];
+    page.content.push_str(&turned_run(at, 30.0, stamp));
+    page.annots.push(annot(
+        "Redact",
+        grow(turned_box(at, 30.0, 0.0, text_width(stamp)), 1.0),
+        dictionary! {},
+    ));
+    page.expected_out.push(stamp.into());
+    page.hidden += 1;
+
+    let (lead, word, tail) = ("turnleadk", "turnsecretk", "turntailk");
+    let at = [40.0, 700.0];
+    page.content
+        .push_str(&turned_run(at, 270.0, &format!("{lead} {word} {tail}")));
+    let from = text_width(lead) + GAP;
+    page.annots.push(annot(
+        "Redact",
+        grow(turned_box(at, 270.0, from, from + text_width(word)), 0.5),
+        dictionary! {},
+    ));
+    page.hidden_case(lead, word, tail);
+    Fixture {
+        file: "cover_turned_run.pdf",
+        cases: "11",
+        title: "Marks over runs set at an angle",
+        pages: vec![page],
+    }
+}
+
 /// A redaction with `/OverlayText` and an appearance stream that shows
 /// text: neither text is the page's, and the words under it are out.
 fn cover_redact_overlay(doc: &mut Document, font: &Object) -> Fixture {
@@ -1458,6 +1536,7 @@ fn main() {
         write(|_, _| cover_form_field(), &dir),
         write(|_, _| cover_proportional_run(), &dir),
         write(|_, _| cover_actual_text(), &dir),
+        write(|_, _| cover_turned_run(), &dir),
     ];
     let expected = json!({
         "generator": "examples/annotation_cover_fixtures.rs",

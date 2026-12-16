@@ -1,0 +1,62 @@
+%PDF-1.4
+%Л­Ро
+1 0 obj
+<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding/FirstChar 32/LastChar 126/Widths[278 556 556 556 556 889 556 556 333 333 556 556 278 333 278 556 556 556 556 556 556 556 556 556 556 556 278 278 556 556 556 556 556 667 667 722 722 667 611 778 722 278 500 667 556 833 722 778 667 778 722 667 611 722 667 944 667 667 611 556 556 556 556 556 556 556 556 500 556 556 278 556 556 222 222 500 222 833 556 556 556 556 333 500 278 556 500 722 500 500 500 556 556 556 556]>>
+endobj
+2 0 obj
+<</Type/Pages/Kids[7 0 R]/Count 1>>
+endobj
+3 0 obj
+<</Length 1389>>stream
+BT /F1 11 Tf 0 g -0.00000004371139 1 -1 -0.00000004371139 560 420 Tm (turnnamefirst turnnamelast) Tj ET
+BT /F1 11 Tf 0 g -0.00000004371139 1 -1 -0.00000004371139 530 420 Tm (turnsidekept) Tj ET
+BT /F1 11 Tf 0 g 0.8660254 0.5 -0.5 0.8660254 300 560 Tm (turnstampword) Tj ET
+BT /F1 11 Tf 0 g 0.000000011924881 -1 1 0.000000011924881 40 700 Tm (turnleadk turnsecretk turntailk) Tj ET
+BT /F1 11 Tf 0 g 72 300 Td (This paragraph of ordinary visible text keeps every fixture page a text page.) Tj ET
+BT /F1 11 Tf 0 g 72 286 Td (It carries enough characters for the detector to read the page as text,) Tj ET
+BT /F1 11 Tf 0 g 72 272 Td (even when the page also draws a picture somewhere above it.) Tj ET
+BT /F1 11 Tf 0 g 72 258 Td (None of these lines is ever hidden, covered or drawn in a pale colour.) Tj ET
+BT /F1 11 Tf 0 g 72 244 Td (They sit well below the band where each fixture draws its own cases.) Tj ET
+BT /F1 11 Tf 0 g 72 230 Td (A page that draws an image needs ten text operators to count as text,) Tj ET
+BT /F1 11 Tf 0 g 72 216 Td (so the paragraph runs on for a few more lines than it otherwise would.) Tj ET
+BT /F1 11 Tf 0 g 72 202 Td (Each line is a separate show operator in plain black Helvetica.) Tj ET
+BT /F1 11 Tf 0 g 72 188 Td (The words themselves carry no meaning beyond filling the page.) Tj ET
+BT /F1 11 Tf 0 g 72 174 Td (This is the last line of the paragraph.) Tj ET
+
+endstream 
+endobj
+4 0 obj
+<</Type/Annot/Subtype/Square/Rect[548 419 563.75 551.823]/IC[0]>>
+endobj
+5 0 obj
+<</Type/Annot/Subtype/Redact/Rect[293.5 556.6184 365.37228 606.8978]>>
+endobj
+6 0 obj
+<</Type/Annot/Subtype/Redact/Rect[36.75 596.79297 51.5 652.199]>>
+endobj
+7 0 obj
+<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 1 0 R>>/XObject<<>>>>/Contents 3 0 R/Annots[4 0 R 5 0 R 6 0 R]>>
+endobj
+8 0 obj
+<</Type/Catalog/Pages 2 0 R>>
+endobj
+9 0 obj
+<</Title(Marks over runs set at an angle)/Subject(Synthetic test fixture.)/Producer(pdf-inspector examples/annotation_cover_fixtures.rs)>>
+endobj
+xref
+0 10
+0000000000 65535 f 
+0000000015 00000 n 
+0000000517 00000 n 
+0000000568 00000 n 
+0000002007 00000 n 
+0000002088 00000 n 
+0000002174 00000 n 
+0000002255 00000 n 
+0000002405 00000 n 
+0000002450 00000 n 
+trailer
+<</Root 8 0 R/Info 9 0 R/Size 10>>
+startxref
+2604
+%%EOF

@@ -582,6 +582,30 @@
         }
       ],
       "title": "Marks over part of an ActualText span"
+    },
+    {
+      "cases": "11",
+      "file": "cover_turned_run.pdf",
+      "pages": [
+        {
+          "hidden_stretches": 3,
+          "in": [
+            "turnsidekept",
+            "turnleadk",
+            "turntailk"
+          ],
+          "invisible_stretches": 0,
+          "needs_ocr": false,
+          "out": [
+            "turnnamefirst",
+            "turnnamelast",
+            "turnstampword",
+            "turnsecretk"
+          ],
+          "page": 1
+        }
+      ],
+      "title": "Marks over runs set at an angle"
     }
   ],
   "generator": "examples/annotation_cover_fixtures.rs"
