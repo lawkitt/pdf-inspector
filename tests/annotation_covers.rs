@@ -1767,3 +1767,26 @@ fn a_mark_under_a_run_of_a_type3_font_turned_over_on_an_almost_flat_axis_takes_i
         }
     }
 }
+
+#[test]
+fn a_mark_over_a_run_under_a_negative_size_on_a_baseline_that_goes_nowhere_takes_it() {
+    // A negative size on a matrix whose baseline steps almost nowhere:
+    // the run is judged on the side `main` judged it on
+    // (lawkitt/pdf-inspector#36, privacy re-read of fbbaef7).
+    let content = "BT /F1 -12 Tf 1000 Tc 0 g 0.000000000000001 0.00000001 0 1 0 300 Tm \
+                   (4321) Tj ET";
+    let mut marks = vec![[-1.0, 296.0, 1.0, 306.0], [-1.0, 296.0, 1.0, 311.0]];
+    for y0 in [300.0, 304.0] {
+        for h in [8.0, 10.0, 15.0] {
+            marks.push([-1.0, y0, 1.0, y0 + h]);
+        }
+    }
+    let leaked: Vec<_> = marks
+        .into_iter()
+        .filter(|&mark| {
+            let (md, hidden) = read(&pdf(content, &[], vec![redact(mark)]));
+            md.contains("4321") || hidden != 1
+        })
+        .collect();
+    assert!(leaked.is_empty(), "\"4321\" leaked under {leaked:?}");
+}
