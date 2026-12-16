@@ -94,7 +94,9 @@ pub(crate) struct GlyphStand {
     /// glyphs over, its outlines may lie under the baseline), a font with a
     /// `/FontMatrix` of its own, a vertical font, a descriptor or
     /// `/FontBBox` that cannot be read, a `/FontBBox` whose top is at most a
-    /// quarter em, or a Type3 font (lawkitt/pdf-inspector#36).
+    /// quarter em, or a Type3 font (lawkitt/pdf-inspector#36), and not so
+    /// for any font while a graphics state's `/Font` may have replaced the
+    /// one `Tf` set: from a `gs` whose state has one to the next `Tf`.
     pub(crate) upright: bool,
 }
 

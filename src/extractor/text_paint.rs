@@ -2,7 +2,7 @@
 //! text render mode each run reports, and conservative recognition of
 //! weight added by painting a glyph twice.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use lopdf::{Dictionary, Document, Object, ObjectId};
@@ -197,6 +197,9 @@ fn indexed_space(doc: &Document, space: &[Object], spaces: &Dictionary) -> Optio
 pub(crate) struct PaintResources {
     spaces: HashMap<Vec<u8>, Option<ColorSpace>>,
     harmless_states: HashMap<Vec<u8>, bool>,
+    /// The graphics states whose dictionary has a `/Font` entry: `gs` with
+    /// one of them sets the text font, as `Tf` does.
+    font_states: HashSet<Vec<u8>>,
 }
 
 impl PaintResources {
@@ -222,25 +225,40 @@ impl PaintResources {
             .and_then(|o| o.as_dict().ok())
         {
             for (name, obj) in states {
-                let harmless = resolve(doc, obj)
-                    .and_then(|o| o.as_dict().ok())
-                    .is_some_and(|state| {
-                        state.iter().all(|(key, value)| {
-                            let Some(value) = resolve(doc, value) else {
-                                return false;
-                            };
-                            match key.as_slice() {
-                                b"Type" => value.as_name().ok() == Some(b"ExtGState"),
-                                b"SM" => get_number(value)
-                                    .is_some_and(|n| n.is_finite() && (0.0..=1.0).contains(&n)),
-                                b"OPM" => value.as_i64().is_ok_and(|n| matches!(n, 0 | 1)),
-                                _ => false,
-                            }
-                        })
-                    });
-                self.harmless_states.entry(name.clone()).or_insert(harmless);
+                if self.harmless_states.contains_key(name) {
+                    continue;
+                }
+                let state = resolve(doc, obj).and_then(|o| o.as_dict().ok());
+                if state.is_some_and(|state| state.has(b"Font")) {
+                    self.font_states.insert(name.clone());
+                }
+                let harmless = state.is_some_and(|state| {
+                    state.iter().all(|(key, value)| {
+                        let Some(value) = resolve(doc, value) else {
+                            return false;
+                        };
+                        match key.as_slice() {
+                            b"Type" => value.as_name().ok() == Some(b"ExtGState"),
+                            b"SM" => get_number(value)
+                                .is_some_and(|n| n.is_finite() && (0.0..=1.0).contains(&n)),
+                            b"OPM" => value.as_i64().is_ok_and(|n| matches!(n, 0 | 1)),
+                            _ => false,
+                        }
+                    })
+                });
+                self.harmless_states.insert(name.clone(), harmless);
             }
         }
+    }
+
+    /// Whether `gs` with the operands `operands` sets the text font: a
+    /// viewer then shows text in the font the state's `/Font` names, not the
+    /// one `Tf` last set.
+    pub(crate) fn sets_font(&self, operands: &[Object]) -> bool {
+        operands
+            .first()
+            .and_then(|o| o.as_name().ok())
+            .is_some_and(|name| self.font_states.contains(name))
     }
 
     pub(crate) fn page(doc: &Document, page_id: ObjectId) -> Self {

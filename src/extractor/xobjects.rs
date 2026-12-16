@@ -425,6 +425,9 @@ fn extract_form_xobject_text_inner(
     let type3_scales = build_type3_scales(doc, &form_fonts);
     let type3_y_flips = build_type3_y_flips(doc, &form_fonts);
     let upright_fonts = build_upright_fonts(doc, &form_fonts);
+    // While a graphics state's `/Font` may have replaced the font `Tf` set,
+    // no font is known to stand upright.
+    let no_upright_fonts = std::collections::HashSet::new();
 
     // Build font base names and ToUnicode refs for the form
     let mut font_base_names: HashMap<String, String> = HashMap::new();
@@ -511,6 +514,9 @@ fn extract_form_xobject_text_inner(
 
     // Process the content stream
     let mut current_font = String::new();
+    // Whether a `gs` set the font since the last `Tf`: the font shown is
+    // then the state's, which `current_font` does not name.
+    let mut font_in_doubt = false;
     let mut current_font_size: f32 = 12.0;
     let mut text_matrix = [1.0f32, 0.0, 0.0, 1.0, 0.0, 0.0];
     // Text line matrix (TLM) — Td/TD/T* move relative to the start of the
@@ -549,6 +555,7 @@ fn extract_form_xobject_text_inner(
         text_paint: TextPaint,
         text_leading: f32,
         current_font: String,
+        font_in_doubt: bool,
         current_font_size: f32,
         fill_is_white: bool,
     }
@@ -602,6 +609,7 @@ fn extract_form_xobject_text_inner(
                     text_paint: text_paint.clone(),
                     text_leading,
                     current_font: current_font.clone(),
+                    font_in_doubt,
                     current_font_size,
                     fill_is_white,
                 });
@@ -617,6 +625,7 @@ fn extract_form_xobject_text_inner(
                     text_paint = saved.text_paint;
                     text_leading = saved.text_leading;
                     current_font = saved.current_font;
+                    font_in_doubt = saved.font_in_doubt;
                     current_font_size = saved.current_font_size;
                     fill_is_white = saved.fill_is_white;
                 }
@@ -727,10 +736,12 @@ fn extract_form_xobject_text_inner(
                 // object; a later object's geometry is unrelated to it.
                 pending_word_gaps = None;
             }
+            "gs" => font_in_doubt |= paint_resources.sets_font(&op.operands),
             "Tf" => {
                 if op.operands.len() >= 2 {
                     if let Ok(name) = op.operands[0].as_name() {
                         current_font = String::from_utf8_lossy(name).to_string();
+                        font_in_doubt = false;
                     }
                     current_font_size = get_number(&op.operands[1]).unwrap_or(12.0);
                 }
@@ -1026,7 +1037,11 @@ fn extract_form_xobject_text_inner(
                                             &current_font,
                                             &type3_scales,
                                             &type3_y_flips,
-                                            &upright_fonts,
+                                            if font_in_doubt {
+                                                &no_upright_fonts
+                                            } else {
+                                                &upright_fonts
+                                            },
                                         ),
                                         [char_spacing, word_spacing],
                                         &combined,
@@ -1459,7 +1474,11 @@ fn extract_form_xobject_text_inner(
                                                     &current_font,
                                                     &type3_scales,
                                                     &type3_y_flips,
-                                                    &upright_fonts,
+                                                    if font_in_doubt {
+                                                        &no_upright_fonts
+                                                    } else {
+                                                        &upright_fonts
+                                                    },
                                                 ),
                                                 [char_spacing, word_spacing],
                                                 &glyph_origin,
