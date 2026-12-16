@@ -72,7 +72,8 @@ fn width(text: &str, tc: f32) -> f32 {
 /// between a name and a comment, `/F21` the `/F3` font encoded by a
 /// CMap named `TestCustom-V`, none of Adobe's, `/F22` the `/F19` font's
 /// descendant under `Identity-V`, `/F23` the `/F10` font with an embedded
-/// CMap whose dictionary gives its `/WMode` as a name, `/G#FE` and
+/// CMap whose dictionary gives its `/WMode` as a name, `/F24` the `/F4`
+/// font with glyphs 600 units wide, `/G#FE` and
 /// `/K#FF` the `/F12` font and `/G#FF` and `/K#FE` the `/F1` font, `/H#FE`
 /// the `/F1` font and `/H#FF` the `/F5` font, the graphics states `/GS12`
 /// and `/GS5` setting the `/F12` and `/F5` fonts at 12, `/GS5S` the
@@ -362,12 +363,13 @@ endcmap CMapName currentdict /CMap defineresource pop end end"
         "DescendantFonts" => vec![vertical_cid.into()],
         "ToUnicode" => to_unicode,
     });
+    let f24 = type3_digits(&mut doc, 0.001, 100, 600);
     let mut fonts = dictionary! {
         "F1" => f1, "F2" => f2, "F3" => f3, "F4" => f4, "F5" => f5, "F6" => f6,
         "F7" => f7, "F8" => f8, "F9" => f9, "F10" => f10, "F11" => f11, "F12" => f12,
         "F13" => f13, "F14" => f14, "F15" => f15, "F16" => f16, "F17" => f17, "F18" => f18,
         "F19" => f19, "F20" => f20, "F21" => f21, "F22" => f22,
-        "F23" => f23,
+        "F23" => f23, "F24" => f24,
     };
     // Names whose bytes are no UTF-8, pairs that read the same once
     // decoded: `/G#FE` and `/G#FF`, `/K#FE` and `/K#FF`, `/H#FE` and `/H#FF`.
@@ -1789,4 +1791,42 @@ fn a_mark_over_a_run_under_a_negative_size_on_a_baseline_that_goes_nowhere_takes
         })
         .collect();
     assert!(leaked.is_empty(), "\"4321\" leaked under {leaked:?}");
+}
+
+#[test]
+fn a_mark_over_a_turned_run_of_a_type3_font_its_scale_shrank_takes_it() {
+    // A plain run in a font whose matrix shrinks its glyphs to a tenth of
+    // an em, at angles; each mark ends where `main` still hides the run
+    // (lawkitt/pdf-inspector#36, privacy re-read of 6f1b095).
+    let cases: [(f32, [f32; 2], &str, u32); 6] = [
+        (102.0, [300.0, 400.0], "right", 1133584969),
+        (113.0, [300.0, 400.0], "top", 1138208922),
+        (113.0, [300.0, 400.0], "left", 1133307218),
+        (47.0, [300.0, 400.0], "top", 1138143969),
+        (146.0, [520.0, 700.0], "top", 1144199579),
+        (36.0, [520.0, 700.0], "right", 1141415595),
+    ];
+    let leaked: Vec<_> = cases
+        .into_iter()
+        .filter(|&(deg, [x, y], edge, bits)| {
+            let (sin, cos) = deg.to_radians().sin_cos();
+            let content = format!(
+                "BT /F24 120 Tf 0 g {cos} {sin} {} {cos} {x} {y} Tm (4321) Tj ET",
+                -sin
+            );
+            let ([l, b, r, t], v) = (
+                [x - 60.0, y - 60.0, x + 60.0, y + 60.0],
+                f32::from_bits(bits),
+            );
+            let mark = match edge {
+                "top" => [l, b, r, v],
+                "right" => [l, b, v, t],
+                _ => [v, b, r, t],
+            };
+            let (md, hidden) = read(&pdf(&content, &[], vec![redact(mark)]));
+            md.contains("4321") || hidden != 1
+        })
+        .map(|(deg, at, edge, _)| (deg, at, edge))
+        .collect();
+    assert!(leaked.is_empty(), "\"4321\" leaked at {leaked:?}");
 }
