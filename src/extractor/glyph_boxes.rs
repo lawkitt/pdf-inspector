@@ -274,24 +274,39 @@ impl<'a> GlyphPen<'a> {
     /// The pen of a run shown with `font` at `size`, its glyphs standing as
     /// `stand` says, with `Tc` and `Tw` of `spacing`, through `combined`
     /// (the text matrix, its rise applied, times the CTM) and
-    /// `horizontal_scale`; `None` for a font written top to bottom, whose
-    /// glyphs advance down the page. The glyphs advance by `size` and
-    /// stand as tall as they render.
+    /// `horizontal_scale`; `None` for a font that may be written top to
+    /// bottom, whose glyphs may advance down the page. The glyphs advance
+    /// by `size` and stand as tall as they render.
     pub(crate) fn new(
+        font: &'a FontWidthInfo,
+        size: f32,
+        stand: GlyphStand,
+        spacing: [f32; 2],
+        combined: &[f32; 6],
+        horizontal_scale: f32,
+    ) -> Option<Self> {
+        font.vertical
+            .is_none()
+            .then(|| Self::across(font, size, stand, spacing, combined, horizontal_scale))
+    }
+
+    /// The pen of [`GlyphPen::new`], laid out left to right whichever way
+    /// `font` is written.
+    fn across(
         font: &'a FontWidthInfo,
         size: f32,
         stand: GlyphStand,
         [char_spacing, word_spacing]: [f32; 2],
         combined: &[f32; 6],
         horizontal_scale: f32,
-    ) -> Option<Self> {
-        font.vertical.is_none().then_some(GlyphPen {
+    ) -> Self {
+        GlyphPen {
             font,
             size,
             char_spacing,
             word_spacing,
             line: Baseline::new(size, stand, combined, horizontal_scale, None),
-        })
+        }
     }
 
     /// The pen with each glyph's box carrying `paint`.
@@ -344,7 +359,8 @@ impl<'a> GlyphPen<'a> {
 
 /// Append the boxes of the `codes` glyphs `raw` paints under an ActualText
 /// span, each in `paint`: measured when `font` has width metrics, down the
-/// page when it is written top to bottom (see [`vertical_glyphs`]), else an
+/// page from `offset` (see [`vertical_glyphs`]) when it may be written top
+/// to bottom, and left to right as well when that is in doubt, else an
 /// equal share of `advance_ts`, the show's estimated advance (see
 /// [`estimate_glyphs`]). `spacing` is `Tc` and `Tw`; the glyphs stand at
 /// `size` as `stand` says.
@@ -359,11 +375,21 @@ pub(crate) fn record_span_show(
     combined: &[f32; 6],
     horizontal_scale: f32,
     paint: RunPaint,
+    offset: [f32; 2],
     out: &mut Vec<GlyphBox>,
 ) {
     if let Some(font) = font.filter(|font| font.vertical.is_some()) {
         let line = ((size, stand), combined, horizontal_scale, paint);
-        return vertical_glyphs(font, raw, line, spacing[0], out);
+        vertical_glyphs(font, raw, line, (offset, spacing[0]), out);
+        if font
+            .vertical
+            .as_ref()
+            .is_some_and(|vertical| vertical.horizontal_too)
+        {
+            let pen = GlyphPen::across(font, size, stand, spacing, combined, horizontal_scale);
+            pen.painted(paint).measure(raw, 0.0, None, out);
+        }
+        return;
     }
     match font
         .and_then(|font| GlyphPen::new(font, size, stand, spacing, combined, horizontal_scale))
@@ -381,13 +407,95 @@ pub(crate) fn record_span_show(
     }
 }
 
+/// Where a span's text written top to bottom has carried the pen, from one
+/// show to the next (lawkitt/pdf-inspector#36). The text matrix moves
+/// along x after each show, as for any font, so the run's other measures
+/// keep their place; this keeps how far that leaves it from where a
+/// viewer's pen stands, down the page, for the text matrix it was left at.
+/// Any other text matrix (a `Td`, `Tm`, `T*` or `BT` since) starts afresh.
+#[derive(Debug, Default)]
+pub(crate) struct VerticalPen {
+    left_at: Option<([f32; 6], [f32; 2])>,
+}
+
+impl VerticalPen {
+    /// The text-space offset from `text_matrix`'s origin to where a font
+    /// written top to bottom paints its next glyph.
+    pub(crate) fn offset(&self, text_matrix: &[f32; 6]) -> [f32; 2] {
+        match self.left_at {
+            Some((at, offset)) if at == *text_matrix => offset,
+            _ => [0.0, 0.0],
+        }
+    }
+
+    /// Note a show in `font` that moved the text matrix from `before` to
+    /// `after`, `across` along x (text space, scaled), while a viewer's pen
+    /// moved `down` (text space; see [`vertical_advance_ts`]). A font
+    /// written left to right moves both alike.
+    pub(crate) fn moved(
+        &mut self,
+        font: Option<&FontWidthInfo>,
+        (before, after): (&[f32; 6], &[f32; 6]),
+        across: f32,
+        down: f32,
+    ) {
+        let [x, y] = self.offset(before);
+        let offset = match font.is_some_and(|font| font.vertical.is_some()) {
+            true => [x - across, y - down],
+            false => [x, y],
+        };
+        self.left_at = Some((*after, offset));
+    }
+}
+
+/// How far `raw` moves the pen down the page in `font` written top to
+/// bottom at `size`, less `char_spacing` a glyph: text space, unscaled.
+pub(crate) fn vertical_advance_ts(
+    font: &FontWidthInfo,
+    raw: &[u8],
+    size: f32,
+    char_spacing: f32,
+) -> f32 {
+    vertical_advances(font, raw, size)
+        .map(|(_, down)| down - char_spacing)
+        .sum()
+}
+
+/// The code of each glyph `raw` shows in `font` and its advance down the
+/// page at `size` (`/W2`, `/DW2`), text space; none when `font` is
+/// written left to right.
+fn vertical_advances<'a>(
+    font: &'a FontWidthInfo,
+    raw: &'a [u8],
+    size: f32,
+) -> impl Iterator<Item = (u16, f32)> + 'a {
+    let code_len = if font.is_cid { 2 } else { 1 };
+    font.vertical.iter().flat_map(move |vertical| {
+        raw.chunks_exact(code_len).map(move |code| {
+            let key = match *code {
+                [high, low] => u16::from_be_bytes([high, low]),
+                [byte] => u16::from(byte),
+                _ => 0,
+            };
+            let advance = vertical
+                .advances
+                .get(&key)
+                .copied()
+                .unwrap_or(vertical.default_advance);
+            (key, advance * font.units_scale * size)
+        })
+    })
+}
+
 /// Append the boxes of the glyphs `raw` shows in `font`, written top to
 /// bottom, at `size` through `combined` and `horizontal_scale`, carrying
-/// `paint`: the pen steps down the page by each glyph's advance (`/W2`,
-/// `/DW2`) less `char_spacing`, and each glyph fills a cell as wide as its
-/// width, or the em when it has none, centred on the pen, and as tall as
-/// its advance (lawkitt/pdf-inspector#36). Each is judged on both sides of
-/// a baseline set so its box centres on that cell.
+/// `paint`: from `offset`, the text-space offset from `combined`'s origin
+/// where the span's earlier shows left the pen (see [`VerticalPen`]), the
+/// pen steps down the page by each glyph's advance (`/W2`, `/DW2`) less
+/// `char_spacing`, and each glyph fills a cell as wide as its width, or the
+/// em when it has none, centred on the pen, and as tall as its advance
+/// (lawkitt/pdf-inspector#36). Each is judged on both sides of a baseline
+/// set so its box centres on that cell.
 fn vertical_glyphs(
     font: &FontWidthInfo,
     raw: &[u8],
@@ -397,32 +505,16 @@ fn vertical_glyphs(
         f32,
         RunPaint,
     ),
-    char_spacing: f32,
+    ([across_from, down_from], char_spacing): ([f32; 2], f32),
     out: &mut Vec<GlyphBox>,
 ) {
-    let Some(vertical) = &font.vertical else {
-        return;
-    };
-    let code_len = if font.is_cid { 2 } else { 1 };
     let stand = GlyphStand {
         upright: false,
         ..stand
     };
-    // Text space down the page from the show's origin, unscaled.
-    let mut pen = 0.0;
-    for code in raw.chunks_exact(code_len) {
-        let key = match *code {
-            [high, low] => u16::from_be_bytes([high, low]),
-            [byte] => u16::from(byte),
-            _ => continue,
-        };
-        let down = vertical
-            .advances
-            .get(&key)
-            .copied()
-            .unwrap_or(vertical.default_advance)
-            * font.units_scale
-            * size;
+    // Text space down the page from `combined`'s origin, unscaled.
+    let mut pen = -down_from;
+    for (key, down) in vertical_advances(font, raw, size) {
         let width = f32::from(font.widths.get(&key).copied().unwrap_or(font.default_width))
             * font.units_scale
             * size;
@@ -430,7 +522,7 @@ fn vertical_glyphs(
         // A judged box reaches a quarter em under its baseline and an em
         // over it: its middle is 0.375 em over the baseline.
         let baseline = -(pen + 0.5 * down) - 0.375 * size;
-        let left = -0.5 * across * horizontal_scale;
+        let left = across_from - 0.5 * across * horizontal_scale;
         let mut cell = *combined;
         cell[4] += left * combined[0] + baseline * combined[2];
         cell[5] += left * combined[1] + baseline * combined[3];

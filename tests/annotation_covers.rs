@@ -61,8 +61,12 @@ fn width(text: &str, tc: f32) -> f32 {
 /// Type1 font of widths 600 whose embedded program's matrix turns its
 /// glyphs over, `/F13` the same with its descriptor a stream, `/F14` a
 /// Type1 font of widths 600 whose own `/FontMatrix` turns its glyphs over,
-/// the forms `/X1`, … showing `forms`, and `marks` as the page's
-/// annotations.
+/// `/F15` the `/F10` font with code 1 three ems tall (`/W2`), `/F16` the
+/// `/F3` font with a `/WMode` of 1 in its font dictionary, which no viewer
+/// reads, `/F17` the `/F10` font with an embedded CMap whose program alone
+/// says it is written top to bottom, `/F18` a two-byte font of widths 600
+/// whose descendant's `/FontMatrix` turns its glyphs over, the forms
+/// `/X1`, … showing `forms`, and `marks` as the page's annotations.
 fn pdf(content: &str, forms: &[&str], marks: Vec<Dictionary>) -> Vec<u8> {
     let mut doc = Document::with_version("1.7");
     let pages_id = doc.new_object_id();
@@ -191,10 +195,73 @@ endcmap CMapName currentdict /CMap defineresource pop end end"
         "FirstChar" => 0, "LastChar" => 255, "Widths" => vec![Object::Integer(600); 256],
         "FontMatrix" => nums(&[0.001, 0.0, 0.0, -0.001, 0.0, 0.0]),
     });
+    let tall_cid = doc.add_object(dictionary! {
+        "Type" => "Font", "Subtype" => "CIDFontType2", "BaseFont" => "TestCID",
+        "CIDSystemInfo" => dictionary! {
+            "Registry" => Object::string_literal("Adobe"),
+            "Ordering" => Object::string_literal("Identity"),
+            "Supplement" => 0,
+        },
+        "FontDescriptor" => descriptor,
+        "DW" => 1000,
+        "W2" => vec![1.into(), 1.into(), (-3000).into(), 500.into(), 880.into()],
+    });
+    let f15 = doc.add_object(dictionary! {
+        "Type" => "Font", "Subtype" => "Type0", "BaseFont" => "TestCID",
+        "Encoding" => "Identity-V",
+        "DescendantFonts" => vec![tall_cid.into()],
+        "ToUnicode" => to_unicode,
+    });
+    let f16 = doc.add_object(dictionary! {
+        "Type" => "Font", "Subtype" => "Type0", "BaseFont" => "TestCID",
+        "Encoding" => "Identity-H", "WMode" => 1,
+        "DescendantFonts" => vec![cid_font.into()],
+        "ToUnicode" => to_unicode,
+    });
+    let embedded_cmap = doc.add_object(Stream::new(
+        dictionary! {
+            "Type" => "CMap", "CMapName" => "TestEmbedded",
+            "CIDSystemInfo" => dictionary! {
+                "Registry" => Object::string_literal("Adobe"),
+                "Ordering" => Object::string_literal("Identity"),
+                "Supplement" => 0,
+            },
+        },
+        b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap 
+/CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> def 
+/CMapName /TestEmbedded def /CMapType 1 def /WMode 1 def 
+1 begincodespacerange <0000> <FFFF> endcodespacerange 
+1 begincidrange <0000> <FFFF> 0 endcidrange 
+endcmap CMapName currentdict /CMap defineresource pop end end"
+            .to_vec(),
+    ));
+    let f17 = doc.add_object(dictionary! {
+        "Type" => "Font", "Subtype" => "Type0", "BaseFont" => "TestCID",
+        "Encoding" => embedded_cmap,
+        "DescendantFonts" => vec![vertical_cid.into()],
+        "ToUnicode" => to_unicode,
+    });
+    let turned_cid = doc.add_object(dictionary! {
+        "Type" => "Font", "Subtype" => "CIDFontType2", "BaseFont" => "TestCID",
+        "CIDSystemInfo" => dictionary! {
+            "Registry" => Object::string_literal("Adobe"),
+            "Ordering" => Object::string_literal("Identity"),
+            "Supplement" => 0,
+        },
+        "FontDescriptor" => descriptor,
+        "DW" => 600,
+        "FontMatrix" => nums(&[0.001, 0.0, 0.0, -0.001, 0.0, 0.0]),
+    });
+    let f18 = doc.add_object(dictionary! {
+        "Type" => "Font", "Subtype" => "Type0", "BaseFont" => "TestCID",
+        "Encoding" => "Identity-H",
+        "DescendantFonts" => vec![turned_cid.into()],
+        "ToUnicode" => to_unicode,
+    });
     let fonts = dictionary! {
         "F1" => f1, "F2" => f2, "F3" => f3, "F4" => f4, "F5" => f5, "F6" => f6,
         "F7" => f7, "F8" => f8, "F9" => f9, "F10" => f10, "F11" => f11, "F12" => f12,
-        "F13" => f13, "F14" => f14,
+        "F13" => f13, "F14" => f14, "F15" => f15, "F16" => f16, "F17" => f17, "F18" => f18,
     };
     let mut xobjects = Dictionary::new();
     for (i, form) in forms.iter().enumerate() {
@@ -1089,13 +1156,121 @@ fn a_mark_over_type3_glyphs_taller_than_their_font_box_takes_the_span() {
 fn a_mark_over_the_lower_glyphs_of_a_span_written_top_to_bottom_takes_it() {
     // Identity-V steps the pen down the page an em a glyph: from y 700
     // the digits fill 688..700, 676..688, 664..676 and 652..664, and the
-    // mark holds the last three but not the first
-    // (lawkitt/pdf-inspector#36, privacy re-read P1-1).
+    // mark holds the last two but no box of the first, on either side of
+    // its baseline (lawkitt/pdf-inspector#36, privacy re-reads P1-1, P2-D).
     let pdf = pdf(
         "BT /F10 12 Tf 0 g 300 700 Td /Span << /ActualText (4321) >> BDC \
          <0001000200030004> Tj EMC ET",
         &[],
-        vec![redact([292.0, 650.0, 308.0, 687.0])],
+        vec![redact(LOWER_GLYPHS)],
+    );
+    let (md, hidden) = read(&pdf);
+    assert_left_out(&md, &["4321"]);
+    assert_eq!(hidden, 1, "{md}");
+}
+
+/// The column under `300 700 Td` at 12 points that a font written top to
+/// bottom fills with its third and fourth glyphs, 652..676, an em a glyph:
+/// it holds no box of the first, 688..700, judged on either side of its
+/// baseline.
+const LOWER_GLYPHS: [f32; 4] = [292.0, 640.0, 308.0, 675.0];
+
+#[test]
+fn a_mark_over_the_lower_glyphs_of_a_span_written_top_to_bottom_a_glyph_a_show_takes_it() {
+    // Each show carries on down the page from where the last one left the
+    // pen, not from the top of the column again
+    // (lawkitt/pdf-inspector#36, privacy re-read P1-A).
+    let pdf = pdf(
+        "BT /F10 12 Tf 0 g 300 700 Td /Span << /ActualText (4321) >> BDC \
+         <0001> Tj <0002> Tj <0003> Tj <0004> Tj EMC ET",
+        &[],
+        vec![redact(LOWER_GLYPHS)],
+    );
+    let (md, hidden) = read(&pdf);
+    assert_left_out(&md, &["4321"]);
+    assert_eq!(hidden, 1, "{md}");
+}
+
+#[test]
+fn a_mark_over_the_last_glyph_of_a_kerned_span_written_top_to_bottom_takes_it() {
+    // The 500 moves the pen down half an em: the last digit fills
+    // 646..658, wholly under the mark, where it would fill 652..664 were
+    // the strings laid out from the top of the column one by one
+    // (lawkitt/pdf-inspector#36, privacy re-read P1-A).
+    let pdf = pdf(
+        "BT /F10 12 Tf 0 g 300 700 Td /Span << /ActualText (4321) >> BDC \
+         [<0001> 500 <000200030004>] TJ EMC ET",
+        &[],
+        vec![redact([292.0, 630.0, 308.0, 660.0])],
+    );
+    let (md, hidden) = read(&pdf);
+    assert_left_out(&md, &["4321"]);
+    assert_eq!(hidden, 1, "{md}");
+}
+
+#[test]
+fn a_mark_over_the_last_glyph_of_a_span_written_top_to_bottom_past_a_tall_glyph_takes_it() {
+    // `/W2` makes the first digit three ems tall: the last fills 628..640,
+    // under the mark, where an em a glyph would leave it at 652..664
+    // (lawkitt/pdf-inspector#36, privacy re-read P2-D).
+    let pdf = pdf(
+        "BT /F15 12 Tf 0 g 300 700 Td /Span << /ActualText (4321) >> BDC \
+         <0001> Tj <0002> Tj <0003> Tj <0004> Tj EMC ET",
+        &[],
+        vec![redact([292.0, 615.0, 308.0, 641.0])],
+    );
+    let (md, hidden) = read(&pdf);
+    assert_left_out(&md, &["4321"]);
+    assert_eq!(hidden, 1, "{md}");
+}
+
+#[test]
+fn a_mark_over_a_span_of_a_font_with_a_writing_mode_of_its_own_takes_it() {
+    // Viewers take the writing mode from the CMap alone: Identity-H draws
+    // the digits left to right from x 300 whatever the font dictionary's
+    // `/WMode` says, and the mark holds the last three
+    // (lawkitt/pdf-inspector#36, privacy re-read P1-B).
+    let pdf = pdf(
+        "BT /F16 12 Tf 0 g 300 700 Td /Span << /ActualText (4321) >> BDC \
+         <0001000200030004> Tj EMC ET",
+        &[],
+        vec![redact([311.0, 690.0, 349.0, 712.0])],
+    );
+    let (md, hidden) = read(&pdf);
+    assert_left_out(&md, &["4321"]);
+    assert_eq!(hidden, 1, "{md}");
+}
+
+#[test]
+fn a_mark_over_the_lower_glyphs_of_a_span_whose_cmap_program_writes_top_to_bottom_takes_it() {
+    // The embedded CMap says `/WMode 1` in its program alone, not in its
+    // dictionary: a viewer draws the digits down the page
+    // (lawkitt/pdf-inspector#36, privacy re-read P2-C).
+    let pdf = pdf(
+        "BT /F17 12 Tf 0 g 300 700 Td /Span << /ActualText (4321) >> BDC \
+         <0001000200030004> Tj EMC ET",
+        &[],
+        vec![redact(LOWER_GLYPHS)],
+    );
+    let (md, hidden) = read(&pdf);
+    assert_left_out(&md, &["4321"]);
+    assert_eq!(hidden, 1, "{md}");
+}
+
+#[test]
+fn a_tight_mark_under_a_span_of_a_font_whose_descendant_has_a_matrix_takes_it() {
+    // The descendant's `/FontMatrix` turns the glyphs over, under the
+    // baseline at y 300, exactly under the mark
+    // (lawkitt/pdf-inspector#36, privacy re-read P3-6).
+    let y = 300.0;
+    let length = 4.0 * 7.2;
+    let pdf = pdf(
+        &format!(
+            "BT /F18 12 Tf 0 g {LEFT} {y} Td /Span << /ActualText (4321) >> BDC \
+             <0001000200030004> Tj EMC ET"
+        ),
+        &[],
+        vec![redact([LEFT, y - 12.0, LEFT + length, y])],
     );
     let (md, hidden) = read(&pdf);
     assert_left_out(&md, &["4321"]);

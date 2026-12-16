@@ -24,7 +24,9 @@ use super::geometry::{
     advanced_tm, estimated_advance_for_glyphs, estimated_advance_ts, normalize_degrees,
     reading_direction, rise_adjusted, scaled_run_geometry, PageRotation, RunGeometry,
 };
-use super::glyph_boxes::{record_span_show, GlyphBox, GlyphPen, GlyphStand, ItemGlyphs};
+use super::glyph_boxes::{
+    record_span_show, vertical_advance_ts, GlyphBox, GlyphPen, GlyphStand, ItemGlyphs, VerticalPen,
+};
 use super::hidden_paint::{drop_hidden_runs, HiddenText, PaintLog, ShownRun, SpanRuns};
 use super::invisible::{blank_show, InvisibleText};
 use super::text_paint::{PaintResources, TextPaint};
@@ -909,6 +911,8 @@ pub(crate) fn extract_page_text_items_with_options(
     let mut text_rise: f32 = 0.0; // Ts parameter (baseline shift for super/subscripts, unscaled)
     let mut text_matrix = [1.0f32, 0.0, 0.0, 1.0, 0.0, 0.0];
     let mut line_matrix = [1.0f32, 0.0, 0.0, 1.0, 0.0, 0.0];
+    // Where an ActualText span written top to bottom left its pen.
+    let mut vertical_pen = VerticalPen::default();
     let mut in_text_block = false;
 
     // Track text direction votes. For each shown run, if |combined[0]| >=
@@ -1333,13 +1337,28 @@ pub(crate) fn extract_page_text_items_with_options(
                                     &combined,
                                     horizontal_scale,
                                     text_paint.run_paint(),
+                                    vertical_pen.offset(&text_matrix),
                                     &mut actual_text_glyphs,
                                 );
                             }
                         }
                         let cursor_ts = w_ts_opt.unwrap_or(estimate_ts);
+                        let before = text_matrix;
                         text_matrix[4] += cursor_ts * horizontal_scale * text_matrix[0];
                         text_matrix[5] += cursor_ts * horizontal_scale * text_matrix[1];
+                        let font = font_widths.get(&current_font);
+                        let down = match (font, get_operand_bytes(&op.operands[0])) {
+                            (Some(font), Some(raw)) => {
+                                vertical_advance_ts(font, raw, current_font_size, char_spacing)
+                            }
+                            _ => 0.0,
+                        };
+                        vertical_pen.moved(
+                            font,
+                            (&before, &text_matrix),
+                            cursor_ts * horizontal_scale,
+                            down,
+                        );
                         continue;
                     }
                     // Skip invisible (Tr=3) text but still advance text matrix.
@@ -1629,6 +1648,9 @@ pub(crate) fn extract_page_text_items_with_options(
                         let mut current_estimate_ts: f32 = 0.0; // metric-less estimate of `current_text`
                         let mut sub_start_width_ts: f32 = 0.0;
                         let mut total_width_ts: f32 = 0.0;
+                        // How far the array moves a pen written top to bottom
+                        // down the page (see `VerticalPen`).
+                        let mut total_down_ts: f32 = 0.0;
                         // A sub-run's box starts at its first painted glyph.
                         // Positioning ahead of that glyph — `[-2973 (oduction)]
                         // TJ` rejoining a word whose head was painted first
@@ -1657,6 +1679,7 @@ pub(crate) fn extract_page_text_items_with_options(
                                 Object::Integer(n) => {
                                     let n_val = *n as f32;
                                     let displacement = -n_val / 1000.0 * current_font_size;
+                                    total_down_ts -= displacement;
                                     // The offset as the thresholds judge it:
                                     // itself, or on a return from a sign placed
                                     // behind the high-water mark only the
@@ -1707,6 +1730,7 @@ pub(crate) fn extract_page_text_items_with_options(
                                 Object::Real(n) => {
                                     let n_val = *n;
                                     let displacement = -n_val / 1000.0 * current_font_size;
+                                    total_down_ts -= displacement;
                                     // The offset as the thresholds judge it:
                                     // itself, or on a return from a sign placed
                                     // behind the high-water mark only the
@@ -1800,6 +1824,7 @@ pub(crate) fn extract_page_text_items_with_options(
                             let element_glyphs =
                                 shown_glyph_count(get_operand_bytes(element), font_info);
                             let element_start_width_ts = total_width_ts;
+                            let element_start_down_ts = total_down_ts;
                             // The estimate this element would carry without
                             // metrics: its own size, scale, and spacing.
                             let element_estimate_ts = estimated_string_advance_ts(
@@ -1818,6 +1843,12 @@ pub(crate) fn extract_page_text_items_with_options(
                                         current_font_size,
                                         char_spacing,
                                         word_spacing,
+                                    );
+                                    total_down_ts += vertical_advance_ts(
+                                        fi,
+                                        raw_bytes,
+                                        current_font_size,
+                                        char_spacing,
                                     );
                                 }
                             } else {
@@ -1889,6 +1920,13 @@ pub(crate) fn extract_page_text_items_with_options(
                                             &combined,
                                             horizontal_scale,
                                             text_paint.run_paint(),
+                                            {
+                                                let [x, y] = vertical_pen.offset(&text_matrix);
+                                                [
+                                                    x - element_start_width_ts * horizontal_scale,
+                                                    y - element_start_down_ts,
+                                                ]
+                                            },
                                             &mut actual_text_glyphs,
                                         );
                                     }
@@ -2195,8 +2233,15 @@ pub(crate) fn extract_page_text_items_with_options(
                         }
                         // Always advance the text matrix by the total width —
                         // measured, or estimated for a font without metrics.
+                        let before = text_matrix;
                         text_matrix[4] += total_width_ts * horizontal_scale * text_matrix[0];
                         text_matrix[5] += total_width_ts * horizontal_scale * text_matrix[1];
+                        vertical_pen.moved(
+                            font_info,
+                            (&before, &text_matrix),
+                            total_width_ts * horizontal_scale,
+                            total_down_ts,
+                        );
                         // The array's last string was a candidate: the next
                         // run decides, against the pen it left.
                         if let Some((prefix, candidate)) = deferred_word_gaps {
@@ -2352,6 +2397,7 @@ pub(crate) fn extract_page_text_items_with_options(
                             &combined,
                             horizontal_scale,
                             text_paint.run_paint(),
+                            vertical_pen.offset(&text_matrix),
                             &mut actual_text_glyphs,
                         );
                     }
@@ -2558,8 +2604,22 @@ pub(crate) fn extract_page_text_items_with_options(
                 // Advance regardless of visibility so later show-text
                 // operators on the same line stay positioned (as for Tj).
                 let cursor_ts = w_ts_opt.unwrap_or(estimate_ts);
+                let before = text_matrix;
                 text_matrix[4] += cursor_ts * horizontal_scale * text_matrix[0];
                 text_matrix[5] += cursor_ts * horizontal_scale * text_matrix[1];
+                let font = font_widths.get(&current_font);
+                let down = match (font, show_operand.and_then(get_operand_bytes)) {
+                    (Some(font), Some(raw)) => {
+                        vertical_advance_ts(font, raw, current_font_size, char_spacing)
+                    }
+                    _ => 0.0,
+                };
+                vertical_pen.moved(
+                    font,
+                    (&before, &text_matrix),
+                    cursor_ts * horizontal_scale,
+                    down,
+                );
             }
             "Do" => {
                 // XObject invocation - could be an image or form. Neither

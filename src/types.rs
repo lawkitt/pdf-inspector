@@ -181,8 +181,10 @@ pub(crate) struct FontWidthInfo {
     /// For Type1/TrueType: 0.001 (widths in 1000ths of em)
     /// For Type3: FontMatrix[0] (e.g., 0.00048828125 for 2048-unit grid)
     pub(crate) units_scale: f32,
-    /// How a font written top to bottom (a `-V` encoding, `/WMode 1`)
-    /// advances down the page; `None` for one written left to right.
+    /// How a font that may be written top to bottom advances down the
+    /// page: one whose CMap is a `-V` name, or which may be drawn so (see
+    /// [`VerticalMetrics::horizontal_too`]); `None` for one written left to
+    /// right.
     pub(crate) vertical: Option<VerticalMetrics>,
 }
 
@@ -196,6 +198,11 @@ pub(crate) struct VerticalMetrics {
     pub(crate) default_advance: f32,
     /// The advances `/W2` names, by code.
     pub(crate) advances: HashMap<u16, f32>,
+    /// Whether a viewer may draw the font left to right as well: its CMap
+    /// is embedded and says it is written top to bottom, or cannot be
+    /// read, or the font dictionary has a `/WMode` of its own, a key no
+    /// viewer reads. Its glyphs are then judged both ways.
+    pub(crate) horizontal_too: bool,
 }
 
 /// Glyphs a width table has to carry, all sharing one advance, before it
